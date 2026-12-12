@@ -62,7 +62,7 @@ export interface SearchResponse {
 
 export interface Item {
   id: string;
-  kind: "page" | "discovery" | "media" | "crawl" | "endpoint";
+  kind: "page" | "discovery" | "media" | "crawl" | "endpoint" | "research";
   created: number;
   url: string;
   host: string;
@@ -73,6 +73,7 @@ export interface Item {
   media?: MediaInfo;
   crawl?: CrawlRecord;
   endpoint?: EndpointRecord;
+  research?: ResearchRecord;
 }
 
 export interface CrawlSpecUI {
@@ -131,3 +132,29 @@ export interface OpenApiOperation {
   params: { name: string; in: string; required: boolean; type: string; default?: unknown; enum?: unknown[] | null; description: string }[];
 }
 export interface OpenApiDoc { title: string; base: string; operations: OpenApiOperation[] }
+
+export type SourceFetchStatus = "ok" | "bot_check" | "robots" | "blocked" | "error" | "http_error" | "not_a_page" | "skipped" | "not_fetched";
+export interface ResearchSource {
+  id: string;                  // S1, S2 ... the id the model cites
+  url: string;
+  title: string;
+  snippet: string;
+  provenance: { provider: string; query: string; rank: number; found_at: string };
+  fetch: { status: SourceFetchStatus; http_status: number | null; final_url: string | null; fetched_at: string | null; detail: string };
+  result?: FetchResult;        // the extracted page, when it was fetched and readable
+}
+export interface AnalyzedSource { id: string; title: string; url: string; used: boolean; truncated: boolean }
+export interface ResearchAnswer {
+  instruction: string; answer: string; model: string; created: number;
+  sources: AnalyzedSource[]; cited: string[]; unknown_citations: string[];
+}
+export interface ResearchRecord {
+  topic: string;
+  providers: string[];
+  started: string;
+  elapsed_s: number;
+  warnings: string[];
+  sources: ResearchSource[];
+  answers: ResearchAnswer[];
+}
+export interface LlmStatus { backend: string; model: string; reachable: boolean; models: string[]; model_available: boolean; help: string }

@@ -6,7 +6,8 @@ import { ExportMenu, saveAs } from "./components/ExportMenu";
 import { sessionJsonl, sessionLinksCsv, sessionMarkdown, sessionPageCount } from "./export";
 import { CrawlPanel, CrawlView } from "./components/Crawl";
 import { EndpointView } from "./components/Endpoints";
-import { cancelCrawl, crawlEventsUrl, startCrawl } from "./api";
+import { cancelCrawl, crawlEventsUrl, runResearch, startCrawl } from "./api";
+import { ResearchPanel, ResearchView, type ResearchSpec } from "./components/Research";
 import { CRAWL_EVENTS, applyCrawlEvents, crawlBody, initialCrawl, isActive, toFetchResult, type CrawlEvent } from "./crawl";
 import { Loader, Logo } from "./components/Logo";
 import {
@@ -14,7 +15,7 @@ import {
   type Tab,
 } from "./components/Views";
 import { mediaKindOf, playable } from "./media";
-import type { CrawlSpecUI, CrawledPage, EndpointRecord, Finding, Item } from "./types";
+import type { CrawlSpecUI, CrawledPage, EndpointRecord, Finding, Item, ResearchRecord, ResearchSource } from "./types";
 
 const EXAMPLES = ["https://en.wikipedia.org/wiki/Quarry", "https://quotes.toscrape.com/js/", "https://news.ycombinator.com"];
 
@@ -26,6 +27,7 @@ type Action =
   | { type: "remove"; id: string }
   | { type: "crawlEvents"; id: string; events: CrawlEvent[] }
   | { type: "endpoint"; id: string; record: EndpointRecord }
+  | { type: "research"; id: string; record: ResearchRecord }
   | { type: "exported" };
 
 function reducer(s: State, a: Action): State {
@@ -45,6 +47,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, items: s.items.map((i) => (i.id === a.id && i.crawl ? { ...i, exported: false, crawl: applyCrawlEvents(i.crawl, a.events) } : i)) };
     case "endpoint":
       return { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, exported: false, endpoint: a.record } : i)) };
+    case "research":
+      return { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, exported: false, research: a.record } : i)) };
     case "exported": return { ...s, items: s.items.map((i) => ({ ...i, exported: true })) };
   }
 }
@@ -63,6 +67,9 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [crawlOpen, setCrawlOpen] = useState(false);
+  const [researchOpen, setResearchOpen] = useState(false);
+  const [researching, setResearching] = useState<{ since: number; abort: AbortController } | null>(null);
+  const [, setTick] = useState(0); // re-render each second while a run is going
   const live = useRef<{ itemId: string; jobId: string; es: EventSource; buf: CrawlEvent[]; timer: number } | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const importOrigin = useRef<string | null>(null);
@@ -134,6 +141,35 @@ export function App() {
   };
 
   useEffect(() => () => { endLive(); }, []);
+
+  useEffect(() => {
+    if (!researching) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [researching]);
+  const researchElapsed = researching ? Math.round((Date.now() - researching.since) / 1000) : 0;
+
+  const beginResearch = async (spec: ResearchSpec) => {
+    setError(null);
+    const abort = new AbortController();
+    setResearching({ since: Date.now(), abort });
+    try {
+      const out = await runResearch(spec, abort.signal);
+      const record: ResearchRecord = { topic: out.topic, providers: out.providers, started: out.started, elapsed_s: out.elapsed_s, warnings: out.warnings, sources: out.sources, answers: [] };
+      dispatch({ type: "add", item: { id: crypto.randomUUID(), kind: "research", created: Date.now(), url: `research:${out.topic}`, host: "research", title: `Research · ${out.topic}`, exported: false, research: record } });
+      setResearchOpen(false);
+    } catch (e) { setError(describeError(e)); }
+    finally { setResearching(null); }
+  };
+
+  const openSource = (itemId: string, s: ResearchSource) => {
+    if (!s.result) return;
+    const id = `research:${itemId}:${s.id}`;
+    if (items.some((i) => i.id === id)) { select(id); return; }
+    const title = s.result.page?.title?.trim() || s.title;
+    dispatch({ type: "add", item: { id, kind: "page", created: Date.now(), url: s.result.final_url, host: hostOf(s.result.final_url), title, exported: false, fetch: s.result } });
+    setTab("Text"); setActiveHeading(0);
+  };
 
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3000); return () => clearTimeout(t); }, [toast]);
 
@@ -266,7 +302,7 @@ export function App() {
           {items.map((i) => (
             <button key={i.id} className={`item${i.id === activeId ? " on" : ""}`} onClick={() => select(i.id)}>
               <div className="t">{i.title}</div>
-              <div className="u">{i.kind === "discovery" ? "Discovery" : i.kind === "endpoint" ? `Endpoint · ${i.host}` : i.kind === "media" ? `Media · ${i.host}` : i.kind === "crawl" ? `${i.crawl?.pages.length ?? 0} pages · ${i.crawl ? (isActive(i.crawl) ? "crawling" : "done") : ""}` : i.host}{!!i.fetch?.page?.media?.length && ` · ▶ ${i.fetch.page.media.length}`}</div>
+              <div className="u">{i.kind === "discovery" ? "Discovery" : i.kind === "endpoint" ? `Endpoint · ${i.host}` : i.kind === "media" ? `Media · ${i.host}` : i.kind === "research" ? `Research · ${i.research?.sources.length ?? 0} sources` : i.kind === "crawl" ? `${i.crawl?.pages.length ?? 0} pages · ${i.crawl ? (isActive(i.crawl) ? "crawling" : "done") : ""}` : i.host}{!!i.fetch?.page?.media?.length && ` · ▶ ${i.fetch.page.media.length}`}</div>
               <span className="x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); dispatch({ type: "remove", id: i.id }); }}><Icon name="x" /></span>
             </button>
           ))}
@@ -298,7 +334,9 @@ export function App() {
           <button className="btn pri" disabled={!!busy || !url.trim()}><Icon name="down" />Fetch</button>
           <button type="button" className="btn" disabled={!!busy || !url.trim()} onClick={() => doDiscover(url)}><Icon name="search" />Discover</button>
           <button type="button" className={`btn${crawlOpen ? " out" : ""}`} disabled={!url.trim() || crawling} title={crawling ? "A crawl is already running in this tab" : undefined} aria-expanded={crawlOpen} onClick={() => setCrawlOpen((o) => !o)}><Icon name="map" />Crawl</button>
+          <button type="button" className={`btn${researchOpen ? " out" : ""}`} aria-expanded={researchOpen} onClick={() => setResearchOpen((o) => !o)}><Icon name="book" />Research</button>
         </form>
+        {researchOpen && <ResearchPanel running={!!researching} elapsed={researchElapsed} onStart={beginResearch} onStop={() => researching?.abort.abort()} onClose={() => setResearchOpen(false)} />}
         {crawlOpen && <CrawlPanel seed={normalizeUrl(url)} busy={crawling} onStart={beginCrawl} onClose={() => setCrawlOpen(false)} />}
 
         <div className="status" aria-live="polite">
@@ -325,6 +363,10 @@ export function App() {
           {active?.kind === "crawl" && active.crawl && (
             <CrawlView key={active.id} item={active} onStop={stopCrawl} onOpen={openCrawled} onCopy={copy}
               onDownload={() => downloadText(`${active.host}-crawl.json`, JSON.stringify({ spec: active.crawl!.spec, stats: active.crawl!.stats, pages: active.crawl!.pages }, null, 2))} />
+          )}
+          {active?.kind === "research" && active.research && (
+            <ResearchView key={active.id} item={active} onOpen={(s) => openSource(active.id, s)}
+              onChange={(r) => dispatch({ type: "research", id: active.id, record: r })} />
           )}
           {active?.kind === "media" && active.media && <MediaView key={active.id} item={active} onCopy={copy} />}
           {active?.kind === "discovery" && <DiscoveryView key={active.id} item={active} onOpen={openFinding} onFetchMany={fetchMany} onCopy={copy} onSaveEndpoint={saveEndpoint} onFetchPage={doFetch} />}

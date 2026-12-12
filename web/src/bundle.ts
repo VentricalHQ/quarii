@@ -1,13 +1,24 @@
 import type { Item } from "./types";
 
 export const BUNDLE_FORMAT = "quarri-bundle";
-export const BUNDLE_VERSION = 2; // v2 adds endpoint items; v1 bundles still import
+export const BUNDLE_VERSION = 3; // v2 added endpoint items, v3 adds research items; older bundles still import
 const MAX_BYTES = 100 * 1024 * 1024;
 
 export interface Bundle { format: string; version: number; created: string; items: Item[] }
 
 export function makeBundle(items: Item[]): Bundle {
   return { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, created: new Date().toISOString(), items };
+}
+
+function cleanResearch(r: Item["research"] | undefined): Item["research"] {
+  if (!r || typeof r.topic !== "string" || !Array.isArray(r.sources)) return undefined;
+  return {
+    ...r,
+    providers: Array.isArray(r.providers) ? r.providers : [],
+    warnings: Array.isArray(r.warnings) ? r.warnings : [],
+    answers: Array.isArray(r.answers) ? r.answers : [],
+    sources: r.sources.filter((s) => s && typeof s.id === "string" && typeof s.url === "string" && s.fetch && s.provenance),
+  };
 }
 
 /** Parse and validate an uploaded bundle. Throws a readable Error if it is not one of ours. */
@@ -27,8 +38,9 @@ export function parseBundle(text: string): Item[] {
   if (!Array.isArray(b.items)) throw new Error("The bundle has no items.");
   const items: Item[] = [];
   for (const raw of b.items as Partial<Item>[]) {
-    if (!raw || (raw.kind !== "page" && raw.kind !== "discovery" && raw.kind !== "media" && raw.kind !== "crawl" && raw.kind !== "endpoint") || typeof raw.url !== "string" ||
+    if (!raw || (raw.kind !== "page" && raw.kind !== "discovery" && raw.kind !== "media" && raw.kind !== "crawl" && raw.kind !== "endpoint" && raw.kind !== "research") || typeof raw.url !== "string" ||
         typeof raw.title !== "string" || typeof raw.host !== "string") continue; // skip malformed entries
+    if (raw.kind === "research" && !cleanResearch(raw.research)) continue; // a research item without a record is useless
     items.push({
       id: typeof raw.id === "string" ? raw.id : crypto.randomUUID(),
       kind: raw.kind,
@@ -40,6 +52,7 @@ export function parseBundle(text: string): Item[] {
       fetch: raw.fetch,
       findings: raw.findings,
       media: raw.media,
+      research: cleanResearch(raw.research),
       endpoint: raw.endpoint && raw.endpoint.request
         ? { ...raw.endpoint, request: { ...raw.endpoint.request, allowPost: false } } // POST is never carried over
         : undefined,

@@ -257,3 +257,15 @@ a.btn { text-decoration: none; }
 .menu-pop button:disabled { color: var(--fg-4); cursor: default; }
 .thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; background: var(--bg-sunken); flex: none; }
 .thumb.none { display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: var(--fg-4); }
+
+/* research */
+.row.src { gap: 10px; }
+.row.src.flash { background: var(--accent-soft); border-radius: 8px; transition: background 0.3s; }
+.analyze { display: flex; gap: 10px; margin: 8px 0; max-width: 760px; }
+.analyze input { flex: 1; min-width: 0; border: 1px solid var(--border-1); border-radius: 8px; padding: 8px 12px; font: 13.5px var(--font-sans); background: var(--bg-surface); color: var(--fg-1); }
+.answer { margin: 22px 0; padding: 16px 20px; border: 1px solid var(--border-2); border-radius: 12px; background: var(--bg-sunken); max-width: 760px; }
+.answer .q { font-weight: 600; font-size: 13px; color: var(--fg-3); margin-bottom: 10px; }
+.answer p { margin: 0 0 12px; }
+.cite { border: 1px solid var(--accent); background: var(--bg-surface); color: var(--accent); border-radius: 6px; padding: 0 5px; margin: 0 2px; font: 600 11.5px var(--font-mono); cursor: pointer; vertical-align: 1px; }
+.cite:hover { background: var(--accent-soft); }
+.crawl-row .busy { display: inline-flex; align-items: center; gap: 8px; }

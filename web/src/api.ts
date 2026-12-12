@@ -1,5 +1,5 @@
 import { fillPath } from "./endpoints";
-import type { EndpointRequest, EndpointResult, FetchResult, Finding, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
+import type { EndpointRequest, EndpointResult, FetchResult, Finding, LlmStatus, ResearchAnswer, ResearchSource, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -7,15 +7,17 @@ export class ApiError extends Error {
   }
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw new ApiError("Stopped.", 0);
     throw new ApiError("Could not reach the Quarri server.", 0);
   }
   const data = await res.json().catch(() => ({}));
@@ -56,6 +58,15 @@ export const runEndpoint = (r: EndpointRequest) =>
     allow_post: r.allowPost,
   });
 export const loadOpenApi = (url: string) => post<OpenApiDoc>("/api/endpoint/openapi", { url });
+export interface ResearchRun {
+  topic: string; started: string; elapsed_s: number; providers: string[]; warnings: string[]; sources: ResearchSource[];
+}
+export const runResearch = (body: { topic: string; providers: string[]; domains: string[]; max_sources: number; fetch: boolean }, signal?: AbortSignal) =>
+  post<ResearchRun>("/api/research", body, signal);
+export const researchProviders = () => fetch("/api/research/providers").then((r) => r.json() as Promise<{ wikipedia: boolean; searxng: boolean; site: boolean }>);
+export const llmStatus = () => fetch("/api/llm/status").then((r) => r.json() as Promise<LlmStatus>);
+export const analyze = (instruction: string, sources: { id: string; title: string; url: string; text: string }[]) =>
+  post<Omit<ResearchAnswer, "instruction" | "created">>("/api/llm/analyze", { instruction, sources });
 export const imageSrc = (url: string) => `/api/image?url=${encodeURIComponent(url)}`;
 export const downloadUrl = (url: string) => `/api/download?url=${encodeURIComponent(url)}`;
 
