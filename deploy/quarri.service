@@ -1,0 +1,43 @@
+[Unit]
+Description=Quarri web scraper API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=quarri
+Group=quarri
+WorkingDirectory=/opt/quarri/app/backend
+ExecStart=/opt/quarri/venv/bin/uvicorn quarri.main:app --host 127.0.0.1 --port 8765 --no-server-header
+Restart=on-failure
+RestartSec=5
+
+# Quarri shares this VM with Theta (trading). Keep it small and low priority.
+MemoryHigh=1536M
+MemoryMax=2G
+CPUQuota=100%
+CPUWeight=20
+Nice=10
+TasksMax=256
+
+# Sandboxing
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+ReadWritePaths=/opt/quarri/tmp
+
+# Defence in depth behind the app-level SSRF guard: never reach VCN-private or metadata ranges.
+# Loopback stays allowed (the local resolver stub and the reverse proxy live there).
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=multi-user.target
