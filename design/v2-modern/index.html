@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quarri modern mock</title>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1440px; height: 960px; overflow: hidden; background: var(--blue-950); color: #E8EDFB; }
+  body { background:
+      radial-gradient(900px 420px at 50% -80px, rgba(42,102,242,.45), transparent 70%),
+      radial-gradient(500px 300px at 92% 8%, rgba(255,193,31,.14), transparent 70%),
+      var(--blue-950); }
+  svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  :root { --glass: rgba(255,255,255,.045); --line: rgba(255,255,255,.09); --dim: #9AA7C7; --dimmer: #6C7A9E; }
+
+  nav { height: 64px; padding: 0 32px; display: flex; align-items: center; gap: 28px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .mark { width: 28px; height: 28px; border-radius: 8px; background: var(--blue-500); display: grid; place-items: center; box-shadow: 0 0 0 1px rgba(255,255,255,.15) inset; }
+  .mark::after { content: ""; width: 11px; height: 11px; background: var(--sun-400); border-radius: 3px; transform: rotate(45deg); }
+  .brand b { font-size: 19px; letter-spacing: -0.02em; color: #fff; }
+  .links { display: flex; gap: 4px; }
+  .links a { padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--dim); text-decoration: none; }
+  .links a.on { background: var(--glass); color: #fff; box-shadow: 0 0 0 1px var(--line) inset; }
+  .sp { flex: 1; }
+  .pill { display: inline-flex; gap: 7px; align-items: center; border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; background: var(--glass); box-shadow: 0 0 0 1px var(--line) inset; color: var(--dim); }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--leaf-500); box-shadow: 0 0 0 3px rgba(43,168,74,.2); }
+  .btn { display: inline-flex; gap: 8px; align-items: center; border-radius: 9px; padding: 8px 14px; font: 600 13px var(--font-sans); border: 0; color: #fff; background: var(--glass); box-shadow: 0 0 0 1px var(--line) inset; }
+  .btn.sun { background: var(--sun-400); color: var(--ink-900); box-shadow: none; }
+
+  .hero { text-align: center; padding: 18px 0 0; }
+  .hero h1 { margin: 0; font-size: 40px; letter-spacing: -0.03em; color: #fff; font-weight: 600; }
+  .hero h1 span { color: var(--sun-400); }
+  .hero p { margin: 8px 0 0; color: var(--dim); font-size: 15px; }
+
+  .cmd { width: 860px; margin: 22px auto 0; padding: 1.5px; border-radius: 18px; background: linear-gradient(120deg, var(--blue-400), rgba(255,255,255,.12) 40%, var(--sun-400)); box-shadow: 0 20px 60px rgba(42,102,242,.28); }
+  .cmd .in { display: flex; align-items: center; gap: 12px; background: var(--blue-900); border-radius: 17px; padding: 10px 10px 10px 18px; }
+  .cmd .in .i { color: var(--blue-300); width: 18px; height: 18px; }
+  .cmd .url { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 15px; color: #fff; }
+  .cmd .url em { color: var(--dimmer); font-style: normal; }
+  .seg { display: flex; background: rgba(255,255,255,.06); border-radius: 10px; padding: 3px; }
+  .seg span { padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--dim); display: flex; gap: 6px; align-items: center; }
+  .seg span.on { background: var(--blue-500); color: #fff; box-shadow: 0 2px 8px rgba(42,102,242,.5); }
+  .go { background: #fff; color: var(--blue-900); border-radius: 10px; padding: 11px 18px; font: 700 14px var(--font-sans); display: flex; gap: 8px; align-items: center; }
+  .safe { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+  .safe .pill.ok { color: #7BE0A0; background: rgba(43,168,74,.12); box-shadow: 0 0 0 1px rgba(43,168,74,.3) inset; }
+
+  .bento { margin: 24px 32px 0; display: grid; grid-template-columns: 300px 1fr 340px; gap: 14px; height: 560px; }
+  .card { background: var(--glass); box-shadow: 0 0 0 1px var(--line) inset; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; backdrop-filter: blur(8px); }
+  .card h6 { margin: 0 0 12px; color: var(--dimmer); display: flex; justify-content: space-between; align-items: center; }
+  .card h6 .pill { padding: 3px 9px; font-size: 11px; text-transform: none; letter-spacing: 0; }
+
+  .page h4 { margin: 0 0 6px; font-size: 20px; line-height: 1.2; letter-spacing: -0.02em; color: #fff; }
+  .page .src { font-family: var(--font-mono); font-size: 12px; color: var(--blue-300); margin-bottom: 16px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: rgba(255,255,255,.04); border-radius: 12px; padding: 10px 12px; }
+  .stat b { display: block; font-family: var(--font-mono); font-size: 20px; font-weight: 500; color: #fff; letter-spacing: -0.03em; }
+  .stat small { color: var(--dimmer); font-size: 11px; }
+  .kv { margin-top: 16px; display: grid; gap: 9px; font-size: 13px; }
+  .kv div { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding-top: 9px; }
+  .kv span { color: var(--dimmer); }
+  .kv b { font-weight: 600; color: #DDE5FA; font-family: var(--font-mono); font-size: 12.5px; }
+
+  .tabs { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
+  .tab { padding: 7px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--dim); box-shadow: 0 0 0 1px var(--line) inset; display: flex; gap: 6px; }
+  .tab em { font-style: normal; font-family: var(--font-mono); color: var(--dimmer); }
+  .tab.on { background: #fff; color: var(--blue-900); box-shadow: none; }
+  .tab.on em { color: var(--blue-500); }
+  .read { position: relative; flex: 1; overflow: hidden; }
+    .read h5 { margin: 0 0 10px; font-size: 22px; color: #fff; letter-spacing: -0.02em; }
+  .read h6 { margin: 18px 0 6px; color: var(--sun-300); }
+  .read p { margin: 0 0 12px; color: #C3CDE8; font-size: 14.5px; line-height: 1.65; }
+  .read mark { background: rgba(255,193,31,.22); color: var(--sun-200); padding: 0 3px; border-radius: 4px; }
+
+  .find { display: flex; gap: 12px; padding: 12px; border-radius: 14px; background: rgba(255,255,255,.04); margin-bottom: 8px; align-items: center; }
+  .find .ic { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+  .ic.api { background: rgba(79,134,255,.2); color: var(--blue-300); }
+  .ic.feed { background: rgba(217,82,43,.2); color: #FF9A78; }
+  .ic.map { background: rgba(107,91,210,.25); color: #B5A9FF; }
+  .ic.ld { background: rgba(43,168,74,.2); color: #7BE0A0; }
+  .find .t { font-size: 13.5px; font-weight: 600; color: #fff; line-height: 1.2; }
+  .find .u { font-family: var(--font-mono); font-size: 11px; color: var(--dimmer); margin-top: 2px; }
+  .conf { margin-left: auto; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; }
+  .conf.hi { background: rgba(43,168,74,.18); color: #7BE0A0; }
+  .conf.md { background: rgba(255,193,31,.16); color: var(--sun-300); }
+  .rules { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; }
+  .rules .pill { font-size: 11px; padding: 4px 9px; }
+
+  .dock { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; background: rgba(14,29,77,.9); backdrop-filter: blur(14px); border-radius: 16px; padding: 10px 10px 10px 18px; box-shadow: 0 0 0 1px rgba(255,193,31,.35) inset, 0 16px 40px rgba(0,0,0,.4); font-size: 13px; color: #E8EDFB; }
+  .dock .i { color: var(--sun-400); }
+  .dock b { color: #fff; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></symbol>
+  <symbol id="cloud" viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 1 0-1-8.9A6 6 0 0 0 5 12a4 4 0 0 0 .5 7z"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
+  <symbol id="rss" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></symbol>
+  <symbol id="map" viewBox="0 0 24 24"><path d="M3 6 9 3l6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/></symbol>
+  <symbol id="braces" viewBox="0 0 24 24"><path d="M8 3a3 3 0 0 0-3 3v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a3 3 0 0 0 3 3M16 3a3 3 0 0 1 3 3v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a3 3 0 0 1-3 3"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+</defs></svg>
+
+<nav>
+  <div class="brand"><div class="mark"></div><b>quarri</b></div>
+  <div class="links"><a class="on">Workspace</a><a>Sessions</a><a>Exports</a></div>
+  <div class="sp"></div>
+  <span class="pill"><span class="dot"></span>Results stay in your browser</span>
+  <button class="btn"><svg class="i"><use href="#cloud"/></svg>Sync to Drive</button>
+  <button class="btn sun"><svg class="i"><use href="#down"/></svg>Export bundle</button>
+</nav>
+
+<div class="hero">
+  <h1>Read the web, <span>politely</span>.</h1>
+  <p>Paste a public URL. Quarri respects robots.txt, rate limits itself, and finds the official data first.</p>
+</div>
+
+<div class="cmd"><div class="in">
+  <svg class="i"><use href="#globe"/></svg>
+  <div class="url"><em>https://</em>energy-journal.example/heat-pump-rules-2026</div>
+  <div class="seg"><span class="on"><svg class="i"><use href="#down"/></svg>Fetch</span><span><svg class="i"><use href="#search"/></svg>Discover</span></div>
+  <div class="go">Run <svg class="i"><use href="#arrow"/></svg></div>
+</div></div>
+
+<div class="safe">
+  <span class="pill ok"><svg class="i"><use href="#shield"/></svg>robots.txt allows</span>
+  <span class="pill ok"><svg class="i"><use href="#shield"/></svg>Public address verified</span>
+  <span class="pill">200 · text/html</span>
+  <span class="pill">412 ms · 184 KB</span>
+</div>
+
+<div class="bento">
+  <div class="card page">
+    <h6>Page</h6>
+    <h4>Inside the new heat pump rules</h4>
+    <div class="src">energy-journal.example</div>
+    <div class="stats">
+      <div class="stat"><b>1,840</b><small>words</small></div>
+      <div class="stat"><b>212</b><small>links</small></div>
+      <div class="stat"><b>9</b><small>images</small></div>
+      <div class="stat"><b>2</b><small>tables</small></div>
+    </div>
+    <div class="kv">
+      <div><span>Author</span><b>M. Okafor</b></div>
+      <div><span>Published</span><b>12 Nov 2026</b></div>
+      <div><span>Language</span><b>en-GB</b></div>
+      <div><span>Canonical</span><b>matches URL</b></div>
+      <div><span>Redirects</span><b>0</b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <div class="tab on">Text</div>
+      <div class="tab">Headings <em>14</em></div>
+      <div class="tab">Links <em>212</em></div>
+      <div class="tab">Images <em>9</em></div>
+      <div class="tab">Tables <em>2</em></div>
+      <div class="tab">Structured data <em>3</em></div>
+      <div class="tab">JSON</div>
+    </div>
+    <div class="read">
+      <h5>Inside the new heat pump rules</h5>
+      <p>From January, every new home heating install must meet a minimum seasonal efficiency of <mark>3.2</mark>, and installers will need to publish a standard cost sheet before quoting. Homeowners can expect fewer surprises, but the rules also raise the floor on equipment price.</p>
+      <h6>What changes for homeowners</h6>
+      <p>Quotes must now list equipment, labour and commissioning separately. Households replacing a gas boiler can claim a grant of up to <mark>£7,500</mark>, paid to the installer and deducted from the invoice, so you never front the full cost.</p>
+      <h6>What changes for installers</h6>
+      <p>Certification moves to a yearly renewal. Sites must keep commissioning records for six years, and the regulator can request them without notice during a complaint investigation.</p>
+      <p>Early data from the pilot regions suggests average install times fell from 3.1 days to 2.4 days once the standard cost sheet was in use.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h6>Found on this site <span class="pill">4 findings</span></h6>
+    <div class="find"><div class="ic api"><svg class="i"><use href="#code"/></svg></div><div><div class="t">OpenAPI: Journal data API</div><div class="u">/api/openapi.json</div></div><span class="conf hi">Documented</span></div>
+    <div class="find"><div class="ic feed"><svg class="i"><use href="#rss"/></svg></div><div><div class="t">Energy news feed</div><div class="u">/feeds/news.atom</div></div><span class="conf hi">Declared</span></div>
+    <div class="find"><div class="ic map"><svg class="i"><use href="#map"/></svg></div><div><div class="t">Sitemap</div><div class="u">/sitemap.xml</div></div><span class="conf hi">robots.txt</span></div>
+    <div class="find"><div class="ic ld"><svg class="i"><use href="#braces"/></svg></div><div><div class="t">JSON-LD on this page</div><div class="u">schema.org NewsArticle</div></div><span class="conf md">On page</span></div>
+    <div class="rules">
+      <span class="pill"><svg class="i"><use href="#lock"/></svg>Public pages only</span>
+      <span class="pill">1 req / 2 s per host</span>
+      <span class="pill">5 MB cap</span>
+    </div>
+  </div>
+</div>
+
+<div class="dock"><svg class="i"><use href="#alert"/></svg><span><b>4 pages</b> are saved only in this tab. Export before you close it.</span><button class="btn sun"><svg class="i"><use href="#down"/></svg>Export bundle</button></div>
+</body>
+</html>
