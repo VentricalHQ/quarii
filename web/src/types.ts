@@ -143,9 +143,11 @@ export interface ResearchSource {
   fetch: { status: SourceFetchStatus; http_status: number | null; final_url: string | null; fetched_at: string | null; detail: string };
   result?: FetchResult;        // the extracted page, when it was fetched and readable
 }
+export type BackendName = "ollama" | "claude-cli";
 export interface AnalyzedSource { id: string; title: string; url: string; used: boolean; truncated: boolean }
 export interface ResearchAnswer {
-  instruction: string; answer: string; model: string; created: number;
+  instruction: string; answer: string; model: string; backend?: BackendName; created: number; // backend absent on older saved answers = ollama
+ 
   sources: AnalyzedSource[]; cited: string[]; unknown_citations: string[];
 }
 export interface ResearchRecord {
@@ -157,4 +159,8 @@ export interface ResearchRecord {
   sources: ResearchSource[];
   answers: ResearchAnswer[];
 }
-export interface LlmStatus { backend: string; model: string; reachable: boolean; models: string[]; model_available: boolean; help: string }
+export interface BackendStatus { backend: BackendName; model: string; available: boolean; models: string[]; help: string; version?: string | null; logged_in?: boolean | null; offered?: string[] }
+export interface LlmStatus {
+  backend: string; model: string; reachable: boolean; models: string[]; model_available: boolean; help: string; // Ollama, kept for older servers
+  default?: BackendName; backends?: { ollama: BackendStatus & { reachable?: boolean; model_available?: boolean }; "claude-cli": BackendStatus };
+}

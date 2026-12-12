@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeBundle, parseBundle } from "./bundle";
-import { analyzeSources, defaultSelection, parseDomains, researchMarkdown, researchSourcesCsv, splitCitations } from "./research";
+import { analyzeSources, answerAuthor, backendStatuses, claudeModel, pickBackend, defaultSelection, parseDomains, researchMarkdown, researchSourcesCsv, splitCitations } from "./research";
 import type { Item, ResearchRecord, ResearchSource } from "./types";
 
 const src = (id: string, status: ResearchSource["fetch"]["status"], text = "Body text"): ResearchSource => ({
@@ -88,5 +88,43 @@ describe("bundle v3", () => {
     const good = { id: "a", kind: "page", created: 1, url: "https://x.org/", host: "x.org", title: "X" };
     expect(parseBundle(JSON.stringify({ format: "quarri-bundle", version: 3, items: [bad, good] }))).toHaveLength(1);
     expect(() => parseBundle(JSON.stringify({ format: "quarri-bundle", version: 4, items: [good] }))).toThrow(/newer/);
+  });
+});
+
+describe("backend choice", () => {
+  const be = (available: boolean, backend: "ollama" | "claude-cli") => ({ backend, model: "m", available, models: [], help: "" });
+  const status = (def: "ollama" | "claude-cli", o: boolean, c: boolean) => ({
+    backend: "ollama", model: "llama3.2", reachable: o, models: [], model_available: o, help: "", default: def,
+    backends: { ollama: be(o, "ollama"), "claude-cli": be(c, "claude-cli") },
+  });
+  it("prefers the server default when usable, else the other, else the default", () => {
+    expect(pickBackend(status("claude-cli", true, true))).toBe("claude-cli");
+    expect(pickBackend(status("claude-cli", true, false))).toBe("ollama");
+    expect(pickBackend(status("ollama", false, true))).toBe("claude-cli");
+    expect(pickBackend(status("ollama", false, false))).toBe("ollama");
+    expect(pickBackend(null)).toBe("ollama");
+  });
+  it("understands an older Ollama-only status", () => {
+    const old = { backend: "ollama", model: "llama3.2", reachable: true, models: ["llama3.2:latest"], model_available: true, help: "" };
+    expect(backendStatuses(old)!.ollama.available).toBe(true);
+    expect(backendStatuses(old)!["claude-cli"].available).toBe(false);
+    expect(pickBackend(old)).toBe("ollama");
+  });
+  it("only ever yields sonnet or haiku", () => {
+    expect(claudeModel("haiku")).toBe("haiku");
+    expect(claudeModel("opus")).toBe("sonnet");
+    expect(claudeModel(undefined)).toBe("sonnet");
+  });
+  it("names the author, treating a missing backend as local", () => {
+    expect(answerAuthor({ model: "llama3.2" })).toBe("local model llama3.2");
+    expect(answerAuthor({ backend: "claude-cli", model: "haiku" })).toContain("Claude (haiku)");
+  });
+  it("keeps backend with the answer through a version 3 bundle and still reads old answers", () => {
+    const r = record();
+    r.answers.push({ ...r.answers[0], backend: "claude-cli", model: "sonnet", created: 2 });
+    const back = parseBundle(JSON.stringify(makeBundle([item(r)])));
+    expect(back[0].research!.answers.map((a) => a.backend)).toEqual([undefined, "claude-cli"]);
+    expect(researchMarkdown(back[0].research!)).toContain("Written by Claude (sonnet) through your Claude account");
+    expect(researchMarkdown(back[0].research!)).toContain("Written by local model llama3.2");
   });
 });

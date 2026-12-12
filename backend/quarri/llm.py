@@ -1,17 +1,22 @@
 """Local LLM analysis of fetched sources.
 
-The model is reached only through an `LLMBackend`. Ollama is the one implemented; a Claude CLI
-backend can later implement the same two methods (`status`, `chat`) without touching the prompt
-or the endpoint. The Ollama address comes from the environment only, never from a request.
+The model is reached only through an `LLMBackend` (`status`, `chat`). Two exist: Ollama (local) and
+the locally installed Claude Code CLI in print mode. Which one is the default, the Ollama address,
+the Claude binary and the Claude model all come from the environment; a request may only pick one of
+the fixed backends and a model alias from that backend's allowlist (Claude: `sonnet` or `haiku` only).
 Fetched page text is untrusted data: it is fenced with a per-request random marker and the model
 is told not to follow instructions found inside it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import re
 import secrets
+import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -26,6 +31,12 @@ NUM_CTX = 8192  # Ollama's default context is smaller than our 24000-char budget
 CHAT_TIMEOUT = 180.0
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "llama3.2"
+BACKENDS = ("ollama", "claude-cli")
+CLAUDE_MODELS = ("sonnet", "haiku")  # hard allowlist; nothing else is ever passed to --model
+DEFAULT_CLAUDE_MODEL = "sonnet"
+CLAUDE_TIMEOUT = 120.0
+CLAUDE_MAX_STDOUT = 1_000_000
+CLAUDE_MAX_STDERR = 64_000
 CITATION = re.compile(r"\[(S\d+)\]")
 
 
@@ -68,13 +79,15 @@ class OllamaBackend:
 
     async def status(self) -> dict:
         out = {"backend": self.name, "model": self.model, "reachable": False, "models": [],
-               "model_available": False, "help": ollama_help(self.model)}
+               "model_available": False, "available": False, "offered": [self.model],
+               "help": ollama_help(self.model)}
         try:
             resp = await self.client.get(f"{self.base}/api/tags", timeout=3.0)
             names = [m.get("name", "") for m in resp.json().get("models", []) if isinstance(m, dict)]
         except (httpx.HTTPError, ValueError, AttributeError):
             return out
-        out.update(reachable=True, models=names, model_available=self._has_model(names))
+        has = self._has_model(names)
+        out.update(reachable=True, models=names, model_available=has, available=has)
         return out
 
     def _has_model(self, names: list[str]) -> bool:
@@ -99,6 +112,176 @@ class OllamaBackend:
         except (ValueError, KeyError, TypeError) as exc:
             raise LLMUnavailable("Ollama returned something unexpected.") from exc
         return str(content).strip()
+
+
+# ---- Claude CLI --------------------------------------------------------------------------------
+# Only these variables reach the subprocess. ANTHROPIC_API_KEY is inherited from the server's own
+# environment if the operator set it; it is never read from a request, stored or logged.
+_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM", "SHELL",
+              "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+              "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+              "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS")
+
+
+def claude_help() -> str:
+    return ("Claude CLI analysis needs Claude Code. Install it, run `claude` once and sign in, or set "
+            "ANTHROPIC_API_KEY in the environment Quarri is started from. To use a different binary, set "
+            "QUARRI_CLAUDE_BIN.")
+
+
+def normalize_claude_model(value: str | None) -> str:
+    """Return an allowed alias or raise ValueError. Exact, case-insensitive match only: no full model
+    ids and no pass-through of anything else."""
+    v = (value or "").strip().lower()
+    if v not in CLAUDE_MODELS:
+        raise ValueError(f"Unsupported Claude model {str(value)[:40]!r}. Allowed: {', '.join(CLAUDE_MODELS)}.")
+    return v
+
+
+def claude_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    src = os.environ if environ is None else environ
+    return {k: src[k] for k in _ENV_KEEP if src.get(k)}
+
+
+async def _read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[bytes, bool]:
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return bytes(buf), False
+        buf += chunk
+        if len(buf) > limit:
+            return bytes(buf[:limit]), True
+
+
+class ClaudeCliBackend:
+    name = "claude-cli"
+
+    def __init__(self, model: str | None = None, binary: str | None = None, timeout: float = CLAUDE_TIMEOUT) -> None:
+        if model:
+            self.model = normalize_claude_model(model)
+        else:  # an invalid operator value falls back to the safe default rather than breaking status
+            env = (os.environ.get("QUARRI_CLAUDE_MODEL") or "").strip().lower()
+            self.model = env if env in CLAUDE_MODELS else DEFAULT_CLAUDE_MODEL
+        self.binary = binary or os.environ.get("QUARRI_CLAUDE_BIN") or "claude"
+        self.timeout = timeout
+
+    async def aclose(self) -> None:
+        return None
+
+    def _resolve(self) -> str | None:
+        return shutil.which(self.binary, path=os.environ.get("PATH"))
+
+    def _command(self, exe: str, system: str) -> list[str]:
+        # Tools off (`--tools ""` leaves the session with an empty tool list, checked against the CLI's
+        # own init report), no settings/CLAUDE.md/MCP/skills/plugins (`--safe-mode`), no saved session.
+        return [exe, "-p", "--model", self.model, "--tools", "", "--safe-mode", "--disable-slash-commands",
+                "--no-session-persistence", "--permission-mode", "dontAsk", "--output-format", "json",
+                "--system-prompt", system]
+
+    async def _run(self, argv: list[str], stdin: bytes, timeout: float, cap: int = CLAUDE_MAX_STDOUT) -> tuple[int, bytes]:
+        with tempfile.TemporaryDirectory(prefix="quarri-claude-") as cwd:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE, cwd=cwd, env=claude_env())
+            except OSError as exc:
+                raise LLMUnavailable(claude_help()) from exc
+
+            async def feed() -> None:
+                try:
+                    proc.stdin.write(stdin)
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            async def work() -> tuple[bytes, bool]:
+                side = [asyncio.ensure_future(feed()), asyncio.ensure_future(_read_capped(proc.stderr, CLAUDE_MAX_STDERR))]
+                try:
+                    out, over = await _read_capped(proc.stdout, cap)  # decided by stdout alone
+                    if not over:
+                        await asyncio.gather(*side)
+                        await proc.wait()
+                    return out, over
+                finally:
+                    for t in side:
+                        t.cancel()
+                    await asyncio.gather(*side, return_exceptions=True)
+
+            try:
+                out, over = await asyncio.wait_for(work(), timeout)
+            except TimeoutError as exc:
+                await self._kill(proc)
+                raise LLMUnavailable("Claude took too long to answer (over 120 s). Try fewer or shorter sources.") from exc
+            except BaseException:
+                await self._kill(proc)
+                raise
+            if over:
+                await self._kill(proc)
+                raise LLMUnavailable("Claude CLI produced more output than Quarri accepts, so it was stopped.")
+            return proc.returncode or 0, out
+
+    @staticmethod
+    async def _kill(proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        for _ in range(100):  # poll the exit code: wait() also waits on pipes we stopped reading
+            if proc.returncode is not None:
+                break
+            await asyncio.sleep(0.05)
+
+    async def chat(self, messages: list[dict]) -> str:
+        exe = self._resolve()
+        if not exe:
+            raise LLMUnavailable(claude_help())
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        user = "\n\n".join(m["content"] for m in messages if m["role"] != "system")
+        code, out = await self._run(self._command(exe, system), user.encode(), self.timeout)
+        text = out.decode("utf-8", "replace").strip()
+        data: object = None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            pass
+        if isinstance(data, list):  # some versions emit the event list; the last result event wins
+            data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), None)
+        if isinstance(data, dict) and data.get("is_error"):
+            raise LLMUnavailable("Claude CLI reported an error. Check that Claude Code is signed in "
+                                 "(run `claude`) or that ANTHROPIC_API_KEY is set for Quarri.")
+        if code != 0:
+            raise LLMUnavailable(f"Claude CLI exited with an error (code {code}). " + claude_help())
+        if not isinstance(data, dict) or not isinstance(data.get("result"), str) or not data["result"].strip():
+            raise LLMUnavailable("Claude CLI returned something unexpected.")
+        return data["result"].strip()
+
+    async def status(self) -> dict:
+        out = {"backend": self.name, "model": self.model, "available": False, "models": list(CLAUDE_MODELS),
+               "version": None, "logged_in": None, "help": claude_help()}
+        exe = self._resolve()
+        if not exe:
+            return out
+        out["available"] = True
+        try:  # both calls are local and token-free
+            code, raw = await self._run([exe, "--version"], b"", 5.0, 4096)
+            if code == 0:
+                out["version"] = raw.decode("utf-8", "replace").strip()[:60] or None
+            code, raw = await self._run([exe, "auth", "status"], b"", 8.0, 16384)
+            if code == 0:
+                out["logged_in"] = bool(json.loads(raw).get("loggedIn"))
+        except (LLMUnavailable, ValueError, AttributeError):
+            pass
+        if not out["logged_in"] and os.environ.get("ANTHROPIC_API_KEY"):
+            out["logged_in"] = True  # key present in the server environment (value never read out)
+        return out
+
+
+def default_backend_name() -> str:
+    v = (os.environ.get("QUARRI_LLM_BACKEND") or "ollama").strip().lower()
+    return v if v in BACKENDS else "ollama"
 
 
 # ---- prompt ------------------------------------------------------------------------------------

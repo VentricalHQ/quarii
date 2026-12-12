@@ -42,7 +42,7 @@ bypassed. A run reads at most 20 pages and stops after 60 seconds; pages are rea
 The Wikipedia API call itself ignores robots.txt, which disallows `/w/` for crawlers but not the documented API; it is one
 fixed URL, sent with the honest user agent and the normal throttle. Pages it points to still obey robots.txt.
 
-Tick the sources to use and press **Analyze with local model**. The page text goes to Ollama on your machine as
+Tick the sources to use and press **Analyze** (pick Ollama or Claude CLI; see below). The page text goes to Ollama on your machine as
 untrusted data (fenced, with a per-request marker, and the model is told not to follow instructions inside it), about
 6,000 characters per source and 24,000 in total, and the answer must cite sources as `[S1]`; citations link to the source row.
 Local models can be wrong, so check the cited sources. The model code sits behind a small backend interface in `quarri/llm.py`.
@@ -51,7 +51,21 @@ Local models can be wrong, so check the cited sources. The model code sits behin
 |---|---|
 | `QUARRI_OLLAMA_URL` | Ollama address (default `http://127.0.0.1:11434`). Environment only, never taken from a request |
 | `QUARRI_OLLAMA_MODEL` | Model name (default `llama3.2`; run `ollama pull llama3.2` once) |
+| `QUARRI_LLM_BACKEND` | Default analysis backend: `ollama` (default) or `claude-cli`. A request may pick either, but nothing else |
+| `QUARRI_CLAUDE_MODEL` | Claude alias for the CLI backend: `sonnet` (default) or `haiku`. Nothing else is accepted |
+| `QUARRI_CLAUDE_BIN` | Optional path or name of the `claude` binary (default `claude` on PATH) |
 | `QUARRI_SEARXNG_URL` | Optional SearXNG instance (JSON API, GET only; the `json` format must be enabled). Operator-configured, so it may be a local address |
+
+### Claude CLI backend
+
+With Claude Code installed and signed in (or `ANTHROPIC_API_KEY` set in the environment Quarri is started from), the Analyze box can use
+`claude -p` instead of Ollama. **This sends the selected sources' text to Anthropic through your Claude account**, unlike Ollama, which stays on
+your machine; the UI says so next to the selector. Only the aliases `sonnet` and `haiku` are allowed. The CLI runs with no shell, the prompt on
+stdin, a 120 s timeout (then killed), a 1 MB output cap, an empty temporary working directory, a minimal environment (PATH, HOME, locale, proxy/CA
+variables and `ANTHROPIC_API_KEY` if set; no other secrets), all tools disabled (`--tools ""`), and `--safe-mode` so no CLAUDE.md, settings, hooks,
+MCP servers or plugins are loaded. The page text stays fenced as untrusted data exactly as for Ollama. Usage counts against your Claude plan or key.
+`GET /api/llm/status` only checks that the binary exists, its version and `claude auth status`; it never spends tokens. API keys are never accepted
+from the browser. The answer records which backend and model wrote it.
 
 Without Ollama the Research view shows how to install it instead of an error. A research run is saved in the session
 as a `research` item and in the bundle (format version 3; versions 1 and 2 still import). Export: Markdown report
@@ -88,8 +102,8 @@ Quarri reports them and stops; it never solves or evades them. Two legitimate wa
 | `POST /api/endpoint/openapi` | List the operations and parameters of an OpenAPI/Swagger JSON document |
 | `POST /api/research` | Research run: `{topic, providers?, domains?, max_sources (<=20), fetch}`. Finds sources, fetches each through the guarded fetcher, returns them with provenance (provider, query, rank, time found) and fetch status (`ok`, `bot_check`, `robots`, `blocked`, `error`, ...) |
 | `GET /api/research/providers` | Which providers are available (SearXNG only when configured) |
-| `GET /api/llm/status` | Is Ollama reachable, which models exist, and how to enable it if not |
-| `POST /api/llm/analyze` | `{instruction, sources:[{id,title,url,text}]}` to the local model; returns a cited answer (`[S1]`) plus the source list |
+| `GET /api/llm/status` | Both backends: Ollama reachability and models, Claude CLI binary/version/sign-in, the aliases offered, and the default. Top-level fields remain Ollama's |
+| `POST /api/llm/analyze` | `{instruction, sources:[{id,title,url,text}], backend?: "ollama"\|"claude-cli", model?}`; `model` must be on that backend's allowlist (Claude: `sonnet`, `haiku`). Returns a cited answer (`[S1]`), the source list, and which `backend` and `model` answered |
 | `POST /api/crawls` | Start a crawl job |
 | `GET /api/crawls/{id}/events` | Server-sent events: started, page, asset, skipped, error, warning, progress, finished (supports `Last-Event-ID`) |
 | `POST /api/crawls/{id}/cancel` | Stop a running job |

@@ -1,5 +1,5 @@
 import { fillPath } from "./endpoints";
-import type { EndpointRequest, EndpointResult, FetchResult, Finding, LlmStatus, ResearchAnswer, ResearchSource, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
+import type { BackendName, EndpointRequest, EndpointResult, FetchResult, Finding, LlmStatus, ResearchAnswer, ResearchSource, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -65,8 +65,9 @@ export const runResearch = (body: { topic: string; providers: string[]; domains:
   post<ResearchRun>("/api/research", body, signal);
 export const researchProviders = () => fetch("/api/research/providers").then((r) => r.json() as Promise<{ wikipedia: boolean; searxng: boolean; site: boolean }>);
 export const llmStatus = () => fetch("/api/llm/status").then((r) => r.json() as Promise<LlmStatus>);
-export const analyze = (instruction: string, sources: { id: string; title: string; url: string; text: string }[]) =>
-  post<Omit<ResearchAnswer, "instruction" | "created">>("/api/llm/analyze", { instruction, sources });
+export const analyze = (instruction: string, sources: { id: string; title: string; url: string; text: string }[],
+  choice?: { backend: BackendName; model?: string }) =>
+  post<Omit<ResearchAnswer, "instruction" | "created">>("/api/llm/analyze", { instruction, sources, ...(choice ?? {}) });
 export const imageSrc = (url: string) => `/api/image?url=${encodeURIComponent(url)}`;
 export const downloadUrl = (url: string) => `/api/download?url=${encodeURIComponent(url)}`;
 

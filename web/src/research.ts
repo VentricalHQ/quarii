@@ -1,5 +1,5 @@
 import { toCsv } from "./export";
-import type { AnalyzedSource, ResearchAnswer, ResearchRecord, ResearchSource } from "./types";
+import type { AnalyzedSource, BackendName, BackendStatus, LlmStatus, ResearchAnswer, ResearchRecord, ResearchSource } from "./types";
 
 export const MAX_RESEARCH_SOURCES = 20;
 export const MAX_DOMAINS = 5;
@@ -19,6 +19,37 @@ export function analyzeSources(r: ResearchRecord, selected: Set<string>) {
   return r.sources.filter((s) => selected.has(s.id) && readable(s)).map((s) => ({
     id: s.id, title: s.result?.page?.title || s.title, url: s.fetch.final_url || s.url, text: s.result!.page!.text,
   }));
+}
+
+export const CLAUDE_MODELS = ["sonnet", "haiku"] as const;
+export const BACKEND_LABEL: Record<BackendName, string> = { ollama: "Ollama (local)", "claude-cli": "Claude CLI" };
+
+/** Per-backend status, tolerating an older server that only reports Ollama. */
+export function backendStatuses(s: LlmStatus | null): Record<BackendName, BackendStatus> | null {
+  if (!s) return null;
+  if (s.backends) return s.backends;
+  return {
+    ollama: { backend: "ollama", model: s.model, available: s.reachable && s.model_available, models: s.models, help: s.help },
+    "claude-cli": { backend: "claude-cli", model: "sonnet", available: false, models: [...CLAUDE_MODELS], help: "" },
+  };
+}
+
+/** The backend to preselect: the server default if it is available, else any available one, else the default. */
+export function pickBackend(s: LlmStatus | null): BackendName {
+  const b = backendStatuses(s);
+  const def: BackendName = s?.default ?? "ollama";
+  if (!b || b[def].available) return def;
+  const other: BackendName = def === "ollama" ? "claude-cli" : "ollama";
+  return b[other].available ? other : def;
+}
+
+/** Only the two allowed Claude aliases are ever offered or sent. */
+export const claudeModel = (m: string | undefined): (typeof CLAUDE_MODELS)[number] =>
+  (CLAUDE_MODELS as readonly string[]).includes(m ?? "") ? (m as (typeof CLAUDE_MODELS)[number]) : "sonnet";
+
+/** What wrote an answer, for the line under it and for exports. */
+export function answerAuthor(a: Pick<ResearchAnswer, "backend" | "model">): string {
+  return a.backend === "claude-cli" ? `Claude (${a.model}) through your Claude account` : `local model ${a.model}`;
 }
 
 export type Piece = { text: string } | { cite: string };
@@ -55,7 +86,7 @@ const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 export function researchMarkdown(r: ResearchRecord): string {
   const out = [`# Research: ${oneLine(r.topic)}`, "", `Run ${r.started} · ${r.sources.length} sources · providers: ${r.providers.join(", ") || "none"}`, ""];
   for (const a of r.answers) {
-    out.push(`## ${oneLine(a.instruction)}`, "", a.answer.trim(), "", `_Written by local model ${a.model} from ${a.sources.filter((s) => s.used).length} sources. Check it against the sources below._`, "");
+    out.push(`## ${oneLine(a.instruction)}`, "", a.answer.trim(), "", `_Written by ${answerAuthor(a)} from ${a.sources.filter((s) => s.used).length} sources. Check it against the sources below._`, "");
   }
   out.push("## Sources", "");
   for (const s of r.sources) {

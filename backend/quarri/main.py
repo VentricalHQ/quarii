@@ -22,7 +22,14 @@ from .extract import extract
 from .fetcher import Fetcher, FetchError, RobotsDisallowed
 from .guard import BlockedTarget, validate_url
 from .jobs import JobManager, QueueFull
-from .llm import LLMUnavailable, OllamaBackend, SourceText, analyze
+from .llm import (
+    ClaudeCliBackend,
+    LLMUnavailable,
+    OllamaBackend,
+    SourceText,
+    analyze,
+    default_backend_name,
+)
 from .media import Unsupported, find_media, kind_of, rewrite_playlist
 from .pagefetch import fetch_page
 from .render import Browser, BrowserUnavailable
@@ -65,6 +72,7 @@ async def lifespan(app: FastAPI):
     app.state.browser = browser
     app.state.jobs = JobManager(fetcher, browser)
     app.state.llm = OllamaBackend()  # address and model come from the environment only
+    app.state.llm_default = default_backend_name()  # QUARRI_LLM_BACKEND; requests may only pick from BACKENDS
     app.state.searxng = searxng_url_from_env()
     app.state.downloads = 0
     app.state.media_streams = 0
@@ -132,6 +140,8 @@ class AnalyzeSource(BaseModel):
 class AnalyzeRequest(BaseModel):
     instruction: str = Field(min_length=3, max_length=2000)
     sources: list[AnalyzeSource] = Field(min_length=1, max_length=MAX_SOURCES)
+    backend: Literal["ollama", "claude-cli"] | None = None
+    model: str | None = Field(None, max_length=60)  # alias, validated against the chosen backend's allowlist
 
 
 class ExtractRequest(BaseModel):
@@ -233,14 +243,32 @@ async def api_research_providers() -> dict:
 
 @app.get("/api/llm/status")
 async def api_llm_status() -> dict:
-    return await app.state.llm.status()
+    """Both backends. Top-level fields stay the Ollama status for older clients. Nothing here spends tokens."""
+    ollama = await app.state.llm.status()
+    claude = await ClaudeCliBackend().status()
+    default = getattr(app.state, "llm_default", "ollama")
+    return {**ollama, "default": default, "backends": {"ollama": ollama, "claude-cli": claude}}
+
+
+def _pick_backend(req: AnalyzeRequest):
+    name = req.backend or getattr(app.state, "llm_default", "ollama")
+    if name == "claude-cli":
+        try:
+            return ClaudeCliBackend(req.model)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    backend = app.state.llm
+    if req.model and req.model != backend.model:
+        raise HTTPException(422, f"Unsupported Ollama model {req.model[:40]!r}. The server is set to {backend.model}.")
+    return backend
 
 
 @app.post("/api/llm/analyze")
 async def api_llm_analyze(req: AnalyzeRequest) -> dict:
+    backend = _pick_backend(req)
     sources = [SourceText(s.id, s.title, s.url, s.text) for s in req.sources]
     try:
-        return await analyze(app.state.llm, req.instruction, sources)
+        return await analyze(backend, req.instruction, sources)
     except LLMUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
 
