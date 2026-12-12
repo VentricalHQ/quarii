@@ -22,11 +22,11 @@ from .conftest import make_fetcher, page
 
 pytestmark = pytest.mark.anyio
 
-WIKI = {"query": {"search": [
-    {"title": "Granite", "snippet": 'A <span class="searchmatch">granite</span> &amp; rock'},
-    {"title": "Granite (disambiguation)", "snippet": "x"},
+WIKI = {"pages": [
+    {"key": "Granite", "title": "Granite", "excerpt": 'A <span class="searchmatch">granite</span> &amp; rock'},
+    {"key": "Granite_(disambiguation)", "title": "Granite (disambiguation)", "excerpt": "x"},
     {"bad": 1},
-]}}
+]}
 
 
 def test_parse_wikipedia():
@@ -71,9 +71,35 @@ async def test_wikipedia_provider_uses_fixed_api(anyio_backend):
 
     out = await WikipediaProvider(make_fetcher(handler)).find_sources("granite & more", 5)
     assert len(out) == 2
-    api = next(u for u in seen if u.path == "/w/api.php")
-    assert api.host == "en.wikipedia.org" and api.params["list"] == "search"
-    assert api.params["srsearch"] == "granite & more"  # encoded, not injected
+    api = next(u for u in seen if u.path == "/core/v1/wikipedia/en/search/page")
+    assert api.host == "api.wikimedia.org"
+    assert api.params["q"] == "granite & more"  # encoded, not injected
+    assert api.params["limit"] == "5"
+
+
+async def test_wikipedia_provider_respects_robots(anyio_backend):
+    from quarri.fetcher import RobotsDisallowed
+
+    def handler(req: httpx.Request):
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /core/")
+        return httpx.Response(200, text=json.dumps(WIKI))
+
+    with pytest.raises(RobotsDisallowed):
+        await WikipediaProvider(make_fetcher(handler)).find_sources("granite", 5)
+
+
+async def test_wikipedia_robots_redirect_to_docs_page_is_followed(anyio_backend):
+    """api.wikimedia.org answers /robots.txt with a redirect to a docs page; that must not mean 'deny all'."""
+    def handler(req: httpx.Request):
+        if req.url.host == "api.wikimedia.org" and req.url.path == "/robots.txt":
+            return httpx.Response(301, headers={"location": "https://www.mediawiki.org/wiki/Wikimedia_APIs"})
+        if req.url.host == "www.mediawiki.org":
+            return httpx.Response(200, text="<html><body>Wikimedia APIs docs</body></html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, text=json.dumps(WIKI))
+
+    out = await WikipediaProvider(make_fetcher(handler)).find_sources("granite", 5)
+    assert len(out) == 2
 
 
 async def test_searxng_provider_get_only_and_errors(anyio_backend):
@@ -214,8 +240,10 @@ def api_client(handler):
 
 
 def combined(req: httpx.Request):
-    if req.url.host == "en.wikipedia.org" and req.url.path == "/w/api.php":
-        return httpx.Response(200, json={"query": {"search": [{"title": "Ok", "snippet": "s"}]}})
+    if req.url.host == "api.wikimedia.org":
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, json={"pages": [{"key": "Ok", "title": "Ok", "excerpt": "s"}]})
     if req.url.host == "en.wikipedia.org":
         if req.url.path == "/robots.txt":
             return httpx.Response(404)

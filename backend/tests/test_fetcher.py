@@ -91,3 +91,27 @@ async def test_discover_finds_feed_sitemap_openapi(anyio_backend):
     f = make_fetcher(handler)
     kinds = {x["kind"] for x in await discover(f, "https://example.com/")}
     assert {"feed", "sitemap", "documented_api", "structured_data"} <= kinds
+
+
+async def test_robots_redirect_loop_means_disallow(anyio_backend):
+    def handler(req):
+        if req.url.path == "/robots.txt":
+            return httpx.Response(302, headers={"location": "/robots.txt"})
+        return httpx.Response(200, text="ok")
+
+    f = make_fetcher(handler)
+    with pytest.raises(RobotsDisallowed):
+        await f.fetch("https://x.com/a")
+    await f.aclose()
+
+
+async def test_robots_redirect_to_private_address_is_blocked(anyio_backend):
+    def handler(req):
+        if req.url.path == "/robots.txt":
+            return httpx.Response(302, headers={"location": "http://169.254.169.254/robots.txt"})
+        return httpx.Response(200, text="ok")
+
+    f = make_fetcher(handler)
+    with pytest.raises(RobotsDisallowed):  # blocked target while loading robots means deny
+        await f.fetch("https://x.com/a")
+    await f.aclose()

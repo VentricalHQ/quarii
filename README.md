@@ -35,12 +35,11 @@ Browser rendering is optional: `uv run playwright install chromium` (dev) once. 
 ## Research mode and local analysis
 
 The **Research** button (next to Crawl) takes a topic and finds sources without scraping any search engine:
-Wikipedia through the MediaWiki API, the site search of up to 5 domains you list (the same detection as Discover),
+Wikipedia through Wikimedia's API gateway (`api.wikimedia.org`; en.wikipedia.org's own search routes are all disallowed by its robots.txt, so Quarri does not use them), the site search of up to 5 domains you list (the same detection as Discover),
 and SearXNG if the operator configured one. Each source is then fetched through the guarded fetcher (private-address
 block, robots.txt, per-host throttle, size caps) and kept with where it came from. Bot-check pages are flagged, never
 bypassed. A run reads at most 20 pages and stops after 60 seconds; pages are read statically (no browser).
-The Wikipedia API call itself ignores robots.txt, which disallows `/w/` for crawlers but not the documented API; it is one
-fixed URL, sent with the honest user agent and the normal throttle. Pages it points to still obey robots.txt.
+robots.txt is applied to every request, the provider calls included; there are no exceptions.
 
 Tick the sources to use and press **Analyze** (pick Ollama or Claude CLI; see below). The page text goes to Ollama on your machine as
 untrusted data (fenced, with a per-request marker, and the model is told not to follow instructions inside it), about

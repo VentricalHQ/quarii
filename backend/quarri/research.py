@@ -1,7 +1,7 @@
 """Research mode: find sources for a topic, fetch them politely, keep where each one came from.
 
 Source finders need no API key and never scrape a search engine's result pages (those bot-check):
-  - Wikipedia through the MediaWiki API (fixed host, chosen by us, never by a request),
+  - Wikipedia through Wikimedia's API gateway (fixed host, chosen by us, never by a request; robots.txt applies),
   - SearXNG through its JSON API, only when the operator sets QUARRI_SEARXNG_URL,
   - the site search of domains the user lists (reuses search.py).
 Every page is then fetched through the guarded fetcher (private-address block, robots.txt, throttle,
@@ -34,7 +34,7 @@ MAX_DOMAINS = 5
 TOTAL_SECONDS = 60.0
 FETCH_CONCURRENCY = 3
 OPERATOR_MAX_BYTES = 2 * 1024 * 1024
-WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
+WIKIPEDIA_API = "https://api.wikimedia.org/core/v1/wikipedia/en/search/page"
 _TAGS = re.compile(r"<[^>]+>")
 
 
@@ -85,11 +85,13 @@ class WikipediaProvider:
         self.fetcher = fetcher
 
     async def find_sources(self, topic: str, limit: int) -> list[Source]:
-        url = (f"{WIKIPEDIA_API}?action=query&list=search&format=json&formatversion=2"
-               f"&srlimit={max(1, min(limit, 20))}&srsearch={quote(topic)}")
-        # The API is the documented programmatic interface; robots.txt (which disallows /w/ for
-        # crawlers) is not applied to this one fixed URL. Page fetches below still honour it.
-        res = await self.fetcher.fetch(url, respect_robots=False, max_bytes=OPERATOR_MAX_BYTES)
+        # Wikimedia's API gateway is the host they publish for programmatic clients. en.wikipedia.org's
+        # own search routes are all disallowed by its robots.txt, so Quarri does not use them. robots.txt
+        # is applied here like anywhere else; there is no exception.
+        url = f"{WIKIPEDIA_API}?q={quote(topic)}&limit={max(1, min(limit, 20))}"
+        res = await self.fetcher.fetch(url, max_bytes=OPERATOR_MAX_BYTES, headers={"Accept": "application/json"})
+        if res.status != 200:
+            raise FetchError(f"Wikipedia search answered {res.status}")
         return parse_wikipedia(res.text, topic)
 
 
@@ -97,16 +99,18 @@ def parse_wikipedia(text: str, topic: str) -> list[Source]:
     import json
 
     try:
-        hits = json.loads(text)["query"]["search"]
+        hits = json.loads(text)["pages"]
     except (ValueError, KeyError, TypeError):
         raise FetchError("Wikipedia returned something unexpected") from None
     out: list[Source] = []
-    for rank, hit in enumerate(hits, 1):
+    for hit in hits if isinstance(hits, list) else []:
         title = hit.get("title") if isinstance(hit, dict) else None
+        key = hit.get("key") if isinstance(hit, dict) else None
         if not isinstance(title, str) or not title:
             continue
-        link = "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="_(),:'!*-.~")
-        out.append(Source(link, title, strip_markup(hit.get("snippet", "")), "wikipedia", rank, topic))
+        slug = key if isinstance(key, str) and key else title.replace(" ", "_")
+        link = "https://en.wikipedia.org/wiki/" + quote(slug, safe="_(),:'!*-.~")
+        out.append(Source(link, title, strip_markup(hit.get("excerpt", "")), "wikipedia", len(out) + 1, topic))
     return out
 
 

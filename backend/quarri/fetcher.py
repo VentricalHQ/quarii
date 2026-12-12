@@ -112,11 +112,23 @@ class Fetcher:
         return True if parser is None else parser.can_fetch(USER_AGENT, url)
 
     async def _load_robots(self, origin: str) -> RobotFileParser | None:
-        """None means 'no restrictions' (robots.txt absent). Unreachable means disallow all."""
+        """None means 'no restrictions' (robots.txt absent). Unreachable means disallow all.
+        Redirects are followed (RFC 9309), at most MAX_REDIRECTS hops, each one validated."""
+        target = f"{origin}/robots.txt"
+        res = None
         try:
-            res = await self._get_once(f"{origin}/robots.txt", max_bytes=512 * 1024)
+            for _ in range(MAX_REDIRECTS + 1):
+                res = await self._get_once(target, max_bytes=512 * 1024)
+                location = res.headers.get("location")
+                if res.status in (301, 302, 303, 307, 308) and location:
+                    target = validate_url(urljoin(target, location))
+                    res = None
+                    continue
+                break
         except (FetchError, BlockedTarget):
             return _deny_all()
+        if res is None:
+            return _deny_all()  # too many redirects
         if 200 <= res.status < 300:
             parser = RobotFileParser()
             parser.parse(res.text.splitlines())
