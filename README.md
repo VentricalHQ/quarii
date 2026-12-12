@@ -30,7 +30,32 @@ Browser rendering is optional: `uv run playwright install chromium` (dev) once. 
 - `quarri/jobs.py`: one active job at a time, cancel, bounded in-memory event buffer, finished jobs forgotten after 10 minutes. Nothing is stored on the server.
 - `web/`: the v1 UI (Vite + React + TypeScript, styles from `design/v1-light`). Fixed header, URL bar and sidebar; the document card and side rail scroll on their own. Everything lives in the tab: Export bundle / Import bundle, with an unsaved warning on close. `web/dev.html` is a bare API console.
 
-- `quarri/endpoints.py`: the Endpoints explorer (Discovery > Endpoints). Feeds (RSS, Atom, JSON Feed) become browsable entries, sitemaps and sitemap indexes are browsable, OpenAPI operations get a parameter form. Runs use the guarded fetcher; POST needs an explicit per-endpoint switch and is never carried over by a bundle; only Accept, Accept-Language and Content-Type headers are allowed (no credentials). Saved endpoints go in the bundle (format version 2; version 1 bundles still import).
+- `quarri/endpoints.py`: the Endpoints explorer (Discovery > Endpoints). Feeds (RSS, Atom, JSON Feed) become browsable entries, sitemaps and sitemap indexes are browsable, OpenAPI operations get a parameter form. Runs use the guarded fetcher; POST needs an explicit per-endpoint switch and is never carried over by a bundle; only Accept, Accept-Language and Content-Type headers are allowed (no credentials). Saved endpoints go in the bundle (format version 2; now 3, see below; version 1 bundles still import).
+
+## Research mode and local analysis
+
+The **Research** button (next to Crawl) takes a topic and finds sources without scraping any search engine:
+Wikipedia through the MediaWiki API, the site search of up to 5 domains you list (the same detection as Discover),
+and SearXNG if the operator configured one. Each source is then fetched through the guarded fetcher (private-address
+block, robots.txt, per-host throttle, size caps) and kept with where it came from. Bot-check pages are flagged, never
+bypassed. A run reads at most 20 pages and stops after 60 seconds; pages are read statically (no browser).
+The Wikipedia API call itself ignores robots.txt, which disallows `/w/` for crawlers but not the documented API; it is one
+fixed URL, sent with the honest user agent and the normal throttle. Pages it points to still obey robots.txt.
+
+Tick the sources to use and press **Analyze with local model**. The page text goes to Ollama on your machine as
+untrusted data (fenced, with a per-request marker, and the model is told not to follow instructions inside it), about
+6,000 characters per source and 24,000 in total, and the answer must cite sources as `[S1]`; citations link to the source row.
+Local models can be wrong, so check the cited sources. The model code sits behind a small backend interface in `quarri/llm.py`.
+
+| Environment variable | Meaning |
+|---|---|
+| `QUARRI_OLLAMA_URL` | Ollama address (default `http://127.0.0.1:11434`). Environment only, never taken from a request |
+| `QUARRI_OLLAMA_MODEL` | Model name (default `llama3.2`; run `ollama pull llama3.2` once) |
+| `QUARRI_SEARXNG_URL` | Optional SearXNG instance (JSON API, GET only; the `json` format must be enabled). Operator-configured, so it may be a local address |
+
+Without Ollama the Research view shows how to install it instead of an error. A research run is saved in the session
+as a `research` item and in the bundle (format version 3; versions 1 and 2 still import). Export: Markdown report
+(answers, then sources with provenance) and a sources CSV.
 
 ## Exports
 
@@ -61,6 +86,10 @@ Quarri reports them and stops; it never solves or evades them. Two legitimate wa
 | `GET /api/image?url=` | A public raster image for an inline preview (no SVG, 8 MB cap, sandbox CSP) |
 | `POST /api/endpoint/run` | Run one public endpoint (GET; POST only with `allow_post`) and parse it as JSON, feed, sitemap or text |
 | `POST /api/endpoint/openapi` | List the operations and parameters of an OpenAPI/Swagger JSON document |
+| `POST /api/research` | Research run: `{topic, providers?, domains?, max_sources (<=20), fetch}`. Finds sources, fetches each through the guarded fetcher, returns them with provenance (provider, query, rank, time found) and fetch status (`ok`, `bot_check`, `robots`, `blocked`, `error`, ...) |
+| `GET /api/research/providers` | Which providers are available (SearXNG only when configured) |
+| `GET /api/llm/status` | Is Ollama reachable, which models exist, and how to enable it if not |
+| `POST /api/llm/analyze` | `{instruction, sources:[{id,title,url,text}]}` to the local model; returns a cited answer (`[S1]`) plus the source list |
 | `POST /api/crawls` | Start a crawl job |
 | `GET /api/crawls/{id}/events` | Server-sent events: started, page, asset, skipped, error, warning, progress, finished (supports `Last-Event-ID`) |
 | `POST /api/crawls/{id}/cancel` | Stop a running job |

@@ -22,10 +22,22 @@ from .extract import extract
 from .fetcher import Fetcher, FetchError, RobotsDisallowed
 from .guard import BlockedTarget, validate_url
 from .jobs import JobManager, QueueFull
+from .llm import LLMUnavailable, OllamaBackend, SourceText, analyze
 from .media import Unsupported, find_media, kind_of, rewrite_playlist
+from .pagefetch import fetch_page
 from .render import Browser, BrowserUnavailable
+from .research import (
+    MAX_DOMAINS,
+    MAX_SOURCES,
+    Provider,
+    SearxngProvider,
+    SiteSearchProvider,
+    WikipediaProvider,
+    run_research,
+    searxng_url_from_env,
+)
 from .search import find_search_endpoints, run_search
-from .strategy import CHALLENGE_WARNING, is_challenge, needs_browser
+from .strategy import is_challenge
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
 DIST_DIR = WEB_DIR / "dist"
@@ -52,11 +64,14 @@ async def lifespan(app: FastAPI):
     app.state.fetcher = fetcher
     app.state.browser = browser
     app.state.jobs = JobManager(fetcher, browser)
+    app.state.llm = OllamaBackend()  # address and model come from the environment only
+    app.state.searxng = searxng_url_from_env()
     app.state.downloads = 0
     app.state.media_streams = 0
     yield
     await browser.aclose()
     await fetcher.aclose()
+    await app.state.llm.aclose()
 
 
 app = FastAPI(title="Quarri", version=__version__, lifespan=lifespan)
@@ -99,6 +114,26 @@ class CrawlRequest(BaseModel):
     delay: float = Field(1.0, ge=0.2, le=30)
 
 
+class ResearchRequest(BaseModel):
+    topic: str = Field(min_length=2, max_length=200)
+    providers: list[Literal["wikipedia", "searxng", "site"]] = Field(default_factory=lambda: ["wikipedia"], max_length=3)
+    domains: list[str] = Field(default_factory=list, max_length=MAX_DOMAINS)  # for the "site" provider
+    max_sources: int = Field(8, ge=1, le=MAX_SOURCES)
+    fetch: bool = True
+
+
+class AnalyzeSource(BaseModel):
+    id: str = Field(pattern=r"^S\d{1,3}$")
+    title: str = Field("", max_length=500)
+    url: str = Field("", max_length=2048)
+    text: str = Field(max_length=500_000)
+
+
+class AnalyzeRequest(BaseModel):
+    instruction: str = Field(min_length=3, max_length=2000)
+    sources: list[AnalyzeSource] = Field(min_length=1, max_length=MAX_SOURCES)
+
+
 class ExtractRequest(BaseModel):
     html: str = Field(min_length=1, max_length=5 * 1024 * 1024)
     url: str | None = Field(None, max_length=2048)  # where the page came from; used to resolve links
@@ -130,51 +165,10 @@ async def healthz() -> dict:
 
 @app.post("/api/fetch")
 async def api_fetch(req: UrlRequest) -> dict:
-    fetcher: Fetcher = app.state.fetcher
     try:
-        res = await fetcher.fetch(req.url)
+        return await fetch_page(app.state.fetcher, app.state.browser, req.url, req.render)
     except (BlockedTarget, RobotsDisallowed, FetchError) as exc:
         raise _handle(exc) from exc
-    out = {
-        "url": res.url,
-        "final_url": res.final_url,
-        "status": res.status,
-        "content_type": res.content_type,
-        "truncated": res.truncated,
-        "redirects": res.redirects,
-        "elapsed_ms": res.elapsed_ms,
-        "bytes": len(res.body),
-        "method": "static",
-    }
-    if "html" in res.content_type or "xml" in res.content_type:
-        html, page = res.text, extract(res.text, res.final_url)
-        challenge = is_challenge(html, page)
-        if challenge:
-            out["challenge"] = challenge
-            out["warning"] = CHALLENGE_WARNING
-        reason = (
-            None
-            if challenge
-            else "forced"
-            if req.render == "always"
-            else (needs_browser(html, page) if req.render == "auto" else None)
-        )
-        if reason:
-            try:
-                rendered = await app.state.browser.render(res.final_url)
-                page = extract(rendered.html, rendered.final_url)
-                out["method"], out["render_reason"] = "browser", reason
-                out["api_calls"] = rendered.api_calls
-                page["media"] = find_media(HTMLParser(rendered.html), rendered.html, rendered.final_url,
-                                           page["links"], page["json_ld"], rendered.media_seen)
-            except BrowserUnavailable as exc:
-                out["warning"] = f"browser render skipped: {exc}"
-            except (BlockedTarget, FetchError) as exc:
-                raise _handle(exc) from exc
-        out["page"] = page
-    elif res.content_type.startswith("text/") or "json" in res.content_type:
-        out["text"] = res.text
-    return out
 
 
 @app.post("/api/discover")
@@ -201,6 +195,54 @@ async def api_discover(req: DiscoverRequest) -> dict:
     except (BlockedTarget, RobotsDisallowed, FetchError) as exc:
         raise _handle(exc) from exc
     return {"url": req.url, "findings": findings}
+
+
+# ---- research ----------------------------------------------------------------------------------
+@app.post("/api/research")
+async def api_research(req: ResearchRequest) -> dict:
+    """Find sources for a topic (Wikipedia, optional SearXNG, listed sites), fetch them politely,
+    and return each with where it was found. Providers are chosen by name only; every address
+    is fixed by the server or the operator's environment."""
+    providers: list[Provider] = []
+    warnings: list[str] = []
+    for name in dict.fromkeys(req.providers):
+        if name == "wikipedia":
+            providers.append(WikipediaProvider(app.state.fetcher))
+        elif name == "searxng":
+            if app.state.searxng:
+                providers.append(SearxngProvider(app.state.searxng))
+            else:
+                warnings.append("searxng: not configured (the operator sets QUARRI_SEARXNG_URL)")
+        elif name == "site":
+            if req.domains:
+                providers.append(SiteSearchProvider(app.state.fetcher, app.state.browser, req.domains))
+            else:
+                warnings.append("site: no domains were listed")
+    if not providers:
+        raise HTTPException(400, "no usable source provider: " + "; ".join(warnings))
+    out = await run_research(app.state.fetcher, app.state.browser, req.topic, providers=providers,
+                             max_sources=req.max_sources, fetch=req.fetch)
+    out["warnings"] = warnings + out["warnings"]
+    return out
+
+
+@app.get("/api/research/providers")
+async def api_research_providers() -> dict:
+    return {"wikipedia": True, "site": True, "searxng": bool(app.state.searxng), "max_sources": MAX_SOURCES, "max_domains": MAX_DOMAINS}
+
+
+@app.get("/api/llm/status")
+async def api_llm_status() -> dict:
+    return await app.state.llm.status()
+
+
+@app.post("/api/llm/analyze")
+async def api_llm_analyze(req: AnalyzeRequest) -> dict:
+    sources = [SourceText(s.id, s.title, s.url, s.text) for s in req.sources]
+    try:
+        return await analyze(app.state.llm, req.instruction, sources)
+    except LLMUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 # ---- pages the user brought themselves ---------------------------------------------------------
