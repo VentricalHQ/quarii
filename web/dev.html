@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarri dev console</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 980px; margin: 1.5rem auto; padding: 0 1rem; }
+  h1 { margin-bottom: 0; } p.sub { margin-top: .2rem; opacity: .7; }
+  fieldset { border: 1px solid #8884; margin: 1rem 0; padding: .8rem; }
+  label { margin-right: 1rem; white-space: nowrap; }
+  input[type=url], input[type=text] { width: 100%; padding: .5rem; box-sizing: border-box; margin: .3rem 0; }
+  input[type=number] { width: 5rem; }
+  button { padding: .5rem .9rem; margin-right: .4rem; cursor: pointer; }
+  #log { background: #8881; padding: .8rem; height: 14rem; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+  .page { border-bottom: 1px solid #8883; padding: .4rem 0; }
+  .page small { opacity: .7; } .err { color: #c0392b; }
+  pre { background: #8881; padding: .8rem; overflow: auto; max-height: 40vh; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Quarri dev console</h1>
+<p class="sub">Throwaway page for exercising the API. The real UI is separate. Results live in this tab: download them before closing.</p>
+
+<input id="url" type="url" placeholder="https://example.com" autofocus>
+<div>
+  <button id="fetch">Fetch</button>
+  <button id="discover">Discover</button>
+  <button id="observe">Discover + observe (browser)</button>
+  <button id="dl">Download file</button>
+</div>
+
+<fieldset>
+  <legend>Crawl</legend>
+  <label>Pages <input id="pages" type="number" value="20" min="1" max="5000"></label>
+  <label>Depth <input id="depth" type="number" value="1" min="0" max="10"></label>
+  <label>Delay s <input id="delay" type="number" value="1" min="0.2" step="0.2"></label>
+  <label>Scope <select id="scope"><option>host</option><option>domain</option><option>prefix</option></select></label>
+  <label>Render <select id="render"><option>auto</option><option>never</option><option>always</option></select></label>
+  <label><input id="sitemap" type="checkbox"> sitemap</label><br>
+  <button id="crawl">Start crawl</button><button id="stop" disabled>Stop</button>
+  <span id="state"></span>
+</fieldset>
+
+<div id="log"></div>
+<h3>Pages <small id="count"></small></h3>
+<div id="pagesOut"></div>
+<button id="export" disabled>Download results (JSON)</button>
+<pre id="out" hidden></pre>
+
+<script>
+const $ = id => document.getElementById(id);
+let collected = [], jobId = null, es = null, dirty = false;
+const log = m => { $("log").textContent += m + "\n"; $("log").scrollTop = 1e9; };
+const post = (path, body) => fetch(path, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)})
+  .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.statusText); return d; });
+const show = d => { $("out").textContent = JSON.stringify(d, null, 2); $("out").hidden = false; };
+
+$("fetch").onclick = async () => { try { log("fetch " + $("url").value); const d = await post("/api/fetch", {url: $("url").value}); show(d); log(`  ${d.status} via ${d.method}`); } catch (e) { log("  error: " + e.message); } };
+$("discover").onclick = async () => { try { show(await post("/api/discover", {url: $("url").value})); log("discover done"); } catch (e) { log("  error: " + e.message); } };
+$("observe").onclick = async () => { try { log("observing (launches browser)…"); show(await post("/api/discover", {url: $("url").value, observe: true})); log("done"); } catch (e) { log("  error: " + e.message); } };
+$("dl").onclick = () => { if ($("url").value) location.href = "/api/download?url=" + encodeURIComponent($("url").value); };
+
+$("crawl").onclick = async () => {
+  collected = []; $("pagesOut").innerHTML = ""; $("count").textContent = "";
+  try {
+    const job = await post("/api/crawls", {seeds: [$("url").value], max_pages: +$("pages").value, max_depth: +$("depth").value,
+      delay: +$("delay").value, scope: $("scope").value, render: $("render").value, use_sitemap: $("sitemap").checked});
+    jobId = job.id; $("stop").disabled = false; $("crawl").disabled = true; dirty = true; log("crawl " + jobId);
+    es = new EventSource(`/api/crawls/${jobId}/events`);
+    for (const t of ["started", "page", "asset", "skipped", "error", "warning", "progress", "finished"])
+      es.addEventListener(t, ev => handle(t, JSON.parse(ev.data)));
+    es.onerror = () => { if (es.readyState === EventSource.CLOSED) end(); };
+  } catch (e) { log("error: " + e.message); }
+};
+$("stop").onclick = () => jobId && post(`/api/crawls/${jobId}/cancel`, {}).then(() => log("stop requested")).catch(e => log(e.message));
+
+function handle(type, d) {
+  if (type === "page" || type === "asset") {
+    collected.push(d); $("export").disabled = false;
+    $("count").textContent = `(${collected.length})`;
+    const div = document.createElement("div"); div.className = "page";
+    const title = type === "page" ? (d.page.title || "(no title)") : d.content_type;
+    const extra = type === "page" ? `${d.rendered ? "browser" : "static"}, ${d.page.text.length} chars` : `${d.bytes} bytes`;
+    div.innerHTML = `<b></b> <small></small><br><a target="_blank" rel="noopener"></a>`;
+    div.querySelector("b").textContent = title; div.querySelector("small").textContent = `depth ${d.depth}, ${extra}`;
+    const a = div.querySelector("a"); a.textContent = d.url; a.href = type === "asset" ? "/api/download?url=" + encodeURIComponent(d.url) : d.url;
+    $("pagesOut").appendChild(div);
+  } else if (type === "progress") {
+    $("state").textContent = ` ${d.pages} pages, ${d.errors} errors, ${d.queued} queued, ${d.elapsed}s`;
+  } else if (type === "finished") {
+    log(`finished: ${d.state} ${JSON.stringify(d.summary)}`); end();
+  } else if (type !== "started") { log(`${type}: ${d.url || ""} ${d.reason || d.error || d.message || ""}`); }
+}
+function end() { if (es) es.close(); es = null; $("stop").disabled = true; $("crawl").disabled = false; }
+$("export").onclick = () => { const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(collected, null, 2)], {type: "application/json"}));
+  a.download = "quarri-crawl.json"; a.click(); dirty = false; };
+addEventListener("beforeunload", e => { if (dirty && collected.length) { e.preventDefault(); e.returnValue = ""; } });
+</script>
+</body>
+</html>
