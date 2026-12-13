@@ -66,7 +66,7 @@ describe("exports", () => {
 describe("bundle v3", () => {
   it("round-trips a research item with sources, provenance and answers", () => {
     const b = makeBundle([item(record())]);
-    expect(b.version).toBe(3);
+    expect(b.version).toBe(4);
     const out = parseBundle(JSON.stringify(b));
     expect(out[0].kind).toBe("research");
     expect(out[0].research?.sources).toHaveLength(3);
@@ -87,7 +87,7 @@ describe("bundle v3", () => {
     const bad = { ...item(record()), research: undefined };
     const good = { id: "a", kind: "page", created: 1, url: "https://x.org/", host: "x.org", title: "X" };
     expect(parseBundle(JSON.stringify({ format: "quarri-bundle", version: 3, items: [bad, good] }))).toHaveLength(1);
-    expect(() => parseBundle(JSON.stringify({ format: "quarri-bundle", version: 4, items: [good] }))).toThrow(/newer/);
+    expect(() => parseBundle(JSON.stringify({ format: "quarri-bundle", version: 5, items: [good] }))).toThrow(/newer/);
   });
 });
 

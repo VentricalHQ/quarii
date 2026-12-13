@@ -67,7 +67,7 @@ describe("bundle v2", () => {
     const out = parseBundle(JSON.stringify(makeBundle([ep])));
     expect(out[0].kind).toBe("endpoint");
     expect(out[0].endpoint?.request.allowPost).toBe(false);
-    expect(JSON.parse(JSON.stringify(makeBundle([ep]))).version).toBe(3);
+    expect(JSON.parse(JSON.stringify(makeBundle([ep]))).version).toBe(4);
   });
   it("still imports version 1 bundles", () => {
     const v1 = { format: "quarri-bundle", version: 1, created: "", items: [{ id: "p", kind: "page", created: 1, url: "https://x.com/", host: "x.com", title: "T" }] };

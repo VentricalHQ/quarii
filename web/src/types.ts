@@ -62,7 +62,7 @@ export interface SearchResponse {
 
 export interface Item {
   id: string;
-  kind: "page" | "discovery" | "media" | "crawl" | "endpoint" | "research";
+  kind: "page" | "discovery" | "media" | "crawl" | "endpoint" | "research" | "recipe";
   created: number;
   url: string;
   host: string;
@@ -74,6 +74,7 @@ export interface Item {
   crawl?: CrawlRecord;
   endpoint?: EndpointRecord;
   research?: ResearchRecord;
+  recipe?: Recipe;
 }
 
 export interface CrawlSpecUI {
@@ -163,4 +164,46 @@ export interface BackendStatus { backend: BackendName; model: string; available:
 export interface LlmStatus {
   backend: string; model: string; reachable: boolean; models: string[]; model_available: boolean; help: string; // Ollama, kept for older servers
   default?: BackendName; backends?: { ollama: BackendStatus & { reachable?: boolean; model_available?: boolean }; "claude-cli": BackendStatus };
+}
+
+// ---- recipes ----
+export interface Fingerprint {
+  tag: string; classes: string[]; attrs: Record<string, string>; ancestors: string[];
+  position: number; siblings: number; pattern: string; text: string; shape: Record<string, number>;
+}
+export interface RecipeField {
+  name: string; selector: string; extract: string; multiple: boolean; required: boolean;
+  examples: string[]; baseline_fill: number | null; fingerprint: Fingerprint | null;
+}
+export interface RecipeHistory { at: string; field: string; old: string; new: string; confidence: number }
+export interface Recipe {
+  version: 1; name: string; description: string; url: string; mode: "list" | "single";
+  item: string | null; item_fingerprint: Fingerprint | null; fields: RecipeField[];
+  next: string | null; max_pages: number; max_items: number; baseline_items: number | null; history: RecipeHistory[];
+}
+export type RecipeValue = string | string[] | null;
+export type RecipeRow = Record<string, RecipeValue>;
+export type FieldStatus = "ok" | "missing" | "collapsed" | "pattern_changed" | "empty";
+export interface FieldHealth {
+  name: string; selector: string; matched: number; filled: number; fill_rate: number; baseline_fill: number | null;
+  pattern: string; expected_pattern: string; pattern_ok: boolean; status: FieldStatus; required: boolean; examples: string[];
+}
+export interface RecipeHealth { healthy: boolean; reasons: string[]; items: number; fields: FieldHealth[] }
+export interface RecipeBaseline { items: number; fields: Record<string, { fill_rate: number; examples: string[]; pattern: string }> }
+export interface RecipeRun {
+  url: string; pages: { url: string; items: number; rows: number }[]; rows: RecipeRow[]; item_count: number;
+  health: RecipeHealth; warnings: string[]; truncated: boolean; baseline?: RecipeBaseline;
+}
+export interface RecipeSuggestion {
+  recipe: Recipe; mode: "list" | "single"; preview: RecipeRun;
+  candidates: { selector: string; count: number; match: number; score: number; sample: string }[];
+}
+export interface HealChange {
+  field: string; old: string | null; new: string | null; confidence: number; needs_review: boolean;
+  status: "healed" | "not_found"; note: string; old_examples: string[]; new_examples: string[];
+}
+export interface RecipeHeal {
+  status: "healthy" | "healed" | "needs_review" | "partial" | "gave_up" | "blocked"; message: string;
+  changes: HealChange[]; proposed: Recipe | null; health_before: RecipeHealth; health_after?: RecipeHealth;
+  sample_rows?: RecipeRow[]; thresholds: { needs_review_below: number; give_up_below: number };
 }

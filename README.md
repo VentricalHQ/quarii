@@ -30,7 +30,7 @@ Browser rendering is optional: `uv run playwright install chromium` (dev) once. 
 - `quarri/jobs.py`: one active job at a time, cancel, bounded in-memory event buffer, finished jobs forgotten after 10 minutes. Nothing is stored on the server.
 - `web/`: the v1 UI (Vite + React + TypeScript, styles from `design/v1-light`). Fixed header, URL bar and sidebar; the document card and side rail scroll on their own. Everything lives in the tab: Export bundle / Import bundle, with an unsaved warning on close. `web/dev.html` is a bare API console.
 
-- `quarri/endpoints.py`: the Endpoints explorer (Discovery > Endpoints). Feeds (RSS, Atom, JSON Feed) become browsable entries, sitemaps and sitemap indexes are browsable, OpenAPI operations get a parameter form. Runs use the guarded fetcher; POST needs an explicit per-endpoint switch and is never carried over by a bundle; only Accept, Accept-Language and Content-Type headers are allowed (no credentials). Saved endpoints go in the bundle (format version 2; now 3, see below; version 1 bundles still import).
+- `quarri/endpoints.py`: the Endpoints explorer (Discovery > Endpoints). Feeds (RSS, Atom, JSON Feed) become browsable entries, sitemaps and sitemap indexes are browsable, OpenAPI operations get a parameter form. Runs use the guarded fetcher; POST needs an explicit per-endpoint switch and is never carried over by a bundle; only Accept, Accept-Language and Content-Type headers are allowed (no credentials). Saved endpoints go in the bundle (format version 2; now 4, see below; version 1 bundles still import).
 
 ## Research mode and local analysis
 
@@ -67,8 +67,38 @@ MCP servers or plugins are loaded. The page text stays fenced as untrusted data 
 from the browser. The answer records which backend and model wrote it.
 
 Without Ollama the Research view shows how to install it instead of an error. A research run is saved in the session
-as a `research` item and in the bundle (format version 3; versions 1 and 2 still import). Export: Markdown report
+as a `research` item and in the bundle (format version 3; versions 1 and 2 still import). Bundle version 4 adds `recipe` items; versions 1 to 3 still import. Export: Markdown report
 (answers, then sources with provenance) and a sources CSV.
+
+## Recipes (self-healing extraction)
+
+A **recipe** is a saved, reusable extraction for one kind of page: a *list* page with repeated items (an `item` container selector) or a *single* page. It turns pages into rows with CSS selectors only (selectolax; page code is never executed). Press **Recipe** next to the URL bar:
+
+1. **Create**: Quarri fetches the page (guarded fetcher: SSRF block, robots.txt, throttle, 3 MB cap), finds the repeated block that looks like the main content (outside nav/header/footer), and proposes fields: title, link, image, price/date-like values, other short text, and repeated values (tags) as one "many" field. You can rename, remove, retype or add fields, change selectors and pick another repeated block; the table below re-previews the rows as you edit (one page, reusing the page just fetched for up to 2 minutes, in memory only).
+2. **Save to session**: stored as a `recipe` item in the tab and in the bundle (format v4). Only the recipe is kept: selectors, the last good run's example values and fill rates, a fingerprint of each matched element, and the repair history. Result rows are never saved with it.
+3. **Run** on one URL or a list (up to 20, one per line); a `{page}` placeholder in the start URL walks numbered pages, or a `next` selector follows the next link (same host only, no loops). Rows show in a table with a **health report** per field (matched, fill rate vs the last good run, what the values look like, status). Export rows as CSV (formula-safe) or JSONL, the recipe as a standalone `.recipe.json`, or everything in the bundle. Import accepts `.recipe.json` files too.
+4. **Heal**: a run is "layout changed" when the item selector matches nothing, a field that used to be reliably filled (required, or at least half filled last time) falls under half of its last fill rate, or a field's values change kind (price/number to text, date to text, ...). **Heal** then searches the page *as it is now* and proposes repairs; **nothing is saved until you press Accept**, and you can accept per field.
+
+### How healing works (deterministic, no LLM)
+
+- **Item container**: every repeated group of elements in the new DOM (same tag, stable class and parent kind) is scored against the old items: how well each stored field's fingerprint finds a match inside it (40%), the tag-shape of an item (25%), the item count vs the last good run (15%) and tag/class identity (20%). Ties go to the inner element, so an added wrapper `div` is not mistaken for the item.
+- **Each broken field**: every descendant of the sample items is scored against the stored fingerprint and example values: text equality/similarity, tag, stable classes (fuzzy, so `product` ~ `product-card`), `itemprop`/`id`/`data-*`/`role`/`aria-label`, ancestor chain (so inserted wrappers cost little), position among siblings, and text pattern (number, price, date, url, text length). A numeric/price/date/url field can never be repaired onto a plain-text element. Elements used by working fields are not stolen, and a "decoy" with similar text (e.g. an old crossed-out price) loses on pattern and structure.
+- **Selector**: the most stable one that picks the winner in every sample item: `itemprop`/`id`/`data-*`/`role`/`aria` attributes first, then stable classes, then an anchor on a stable ancestor, then a structural path. Hashed or utility classes (`css-1x2y3z`, `_a1b2c`, `sc-…`, `mt-4`, `col-md-6`, ...) are never used.
+- **Confidence and review**: each repair gets a confidence (0 to 1). Below **0.75** it is flagged *needs review* (starts unchecked in the UI). Below **0.45** healing gives up on that field and says so instead of guessing ("not found"). The response also carries the old and new selector, example values before/after, sample rows from the proposed recipe and the health report of the proposal. If nothing resembles the old list, it reports "gave up" and changes nothing.
+
+### Limits (be skeptical of these)
+
+- Static HTML only. A page built with JavaScript shows a warning and yields no rows; the recipe does not render pages. Bot-check pages are reported, never bypassed.
+- Healing guesses from similarity. It is good at renamed classes, added wrappers and reordered fields; it is weak when the content *and* the structure both change at once, when two elements look alike (it lowers the confidence, but can still pick the wrong one), and when a field's value genuinely disappears from the page (it should say "not found"). Always read the before/after sample rows. A healthy-looking run can still be wrong if the site now puts different data in the same place.
+- It does not follow a redesign that moves data to another page, and it heals only page 1 of the start URL.
+- Fields with no fingerprint (hand-written) are healed from their example values alone, which is much weaker.
+- Caps: selector 300 characters, 30 fields, 1000 items, 10 pages per run, 50 history entries, 5 example values per field, 2,000 characters per value. Hostile or malformed selectors are rejected (HTTP 422).
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/recipes/suggest` | `{url, item?}` Propose a recipe and a preview run; `item` pins the container. Returns `recipe`, `candidates`, `preview` |
+| `POST /api/recipes/run` | `{recipe, url?, max_pages?, preview?}` Apply a recipe. Returns `rows`, `pages`, `health` (per-field status) and, when healthy, a `baseline` (fill rates and examples) |
+| `POST /api/recipes/heal` | `{recipe, url?}` Returns `status` (`healthy`, `healed`, `needs_review`, `partial`, `gave_up`, `blocked`), `changes` (old/new selector, confidence, examples), `proposed` recipe, `sample_rows`, `health_before`/`health_after`. Saves nothing |
 
 ## Exports
 

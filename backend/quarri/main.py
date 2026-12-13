@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -32,6 +33,8 @@ from .llm import (
 )
 from .media import Unsupported, find_media, kind_of, rewrite_playlist
 from .pagefetch import fetch_page
+from .recipes import MAX_PAGES as RECIPE_MAX_PAGES
+from .recipes import Recipe, get_html, heal_recipe, run_recipe, suggest_recipe
 from .render import Browser, BrowserUnavailable
 from .research import (
     MAX_DOMAINS,
@@ -156,6 +159,23 @@ class EndpointRunRequest(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     body: str | None = Field(None, max_length=70_000)
     allow_post: bool = False  # must be true for a POST to be sent
+
+
+class RecipeSuggestRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    item: str | None = Field(None, max_length=300)  # pin the item container to one of the candidates
+
+
+class RecipeRunRequest(BaseModel):
+    recipe: Recipe
+    url: str | None = Field(None, max_length=2048)  # overrides the recipe's start URL
+    max_pages: int | None = Field(None, ge=1, le=RECIPE_MAX_PAGES)
+    preview: bool = False  # one page, may reuse a page fetched in the last two minutes
+
+
+class RecipeHealRequest(BaseModel):
+    recipe: Recipe
+    url: str | None = Field(None, max_length=2048)
 
 
 def _handle(exc: Exception) -> HTTPException:
@@ -368,6 +388,48 @@ async def api_search(req: SearchRequest) -> dict:
             render=req.render,
             delay=req.delay,
         )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (BlockedTarget, RobotsDisallowed, FetchError) as exc:
+        raise _handle(exc) from exc
+
+
+# ---- recipes ---------------------------------------------------------------------------------
+@app.post("/api/recipes/suggest")
+async def api_recipes_suggest(req: RecipeSuggestRequest) -> dict:
+    """Propose a recipe (item container and fields) for a page, with a preview of the rows."""
+    try:
+        html, final, _ = await get_html(app.state.fetcher, req.url)
+        out = await asyncio.to_thread(suggest_recipe, html, final, req.item)
+        recipe = Recipe.model_validate(out["recipe"])
+        out["preview"] = await run_recipe(app.state.fetcher, recipe, final, preview=True)
+        return out
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (BlockedTarget, RobotsDisallowed, FetchError) as exc:
+        raise _handle(exc) from exc
+
+
+@app.post("/api/recipes/run")
+async def api_recipes_run(req: RecipeRunRequest) -> dict:
+    """Apply a recipe to a URL (following its pagination up to the limit) and report field health."""
+    try:
+        return await run_recipe(app.state.fetcher, req.recipe, req.url, req.max_pages, req.preview)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (BlockedTarget, RobotsDisallowed, FetchError) as exc:
+        raise _handle(exc) from exc
+
+
+@app.post("/api/recipes/heal")
+async def api_recipes_heal(req: RecipeHealRequest) -> dict:
+    """Search the page as it is now for replacement selectors. Returns a proposal; nothing is saved."""
+    url = (req.url or req.recipe.url or "").replace("{page}", "1")
+    if not url:
+        raise HTTPException(400, "this recipe has no start URL")
+    try:
+        html, final, _ = await get_html(app.state.fetcher, url)
+        return await asyncio.to_thread(heal_recipe, html, final, req.recipe)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except (BlockedTarget, RobotsDisallowed, FetchError) as exc:

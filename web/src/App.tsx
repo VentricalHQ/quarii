@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { ApiError, describeError, discover, extractHtml, fetchPage, lookupArchive, normalizeUrl } from "./api";
+import { ApiError, describeError, discover, extractHtml, fetchPage, lookupArchive, normalizeUrl, suggestRecipe } from "./api";
 import { bundleFilename, downloadText, makeBundle, parseBundle } from "./bundle";
 import { Icon } from "./Icon";
 import { ExportMenu, saveAs } from "./components/ExportMenu";
@@ -8,6 +8,8 @@ import { CrawlPanel, CrawlView } from "./components/Crawl";
 import { EndpointView } from "./components/Endpoints";
 import { cancelCrawl, crawlEventsUrl, runResearch, startCrawl } from "./api";
 import { ResearchPanel, ResearchView, type ResearchSpec } from "./components/Research";
+import { RecipePanel, RecipeView } from "./components/Recipes";
+import { isRecipeFile, parseRecipeFile } from "./recipes";
 import { CRAWL_EVENTS, applyCrawlEvents, crawlBody, initialCrawl, isActive, toFetchResult, type CrawlEvent } from "./crawl";
 import { Loader, Logo } from "./components/Logo";
 import {
@@ -15,7 +17,7 @@ import {
   type Tab,
 } from "./components/Views";
 import { mediaKindOf, playable } from "./media";
-import type { CrawlSpecUI, CrawledPage, EndpointRecord, Finding, Item, ResearchRecord, ResearchSource } from "./types";
+import type { CrawlSpecUI, CrawledPage, EndpointRecord, Finding, Item, Recipe, RecipeRun, RecipeSuggestion, ResearchRecord, ResearchSource } from "./types";
 
 const EXAMPLES = ["https://en.wikipedia.org/wiki/Quarry", "https://quotes.toscrape.com/js/", "https://news.ycombinator.com"];
 
@@ -28,6 +30,7 @@ type Action =
   | { type: "crawlEvents"; id: string; events: CrawlEvent[] }
   | { type: "endpoint"; id: string; record: EndpointRecord }
   | { type: "research"; id: string; record: ResearchRecord }
+  | { type: "recipe"; id: string; recipe: Recipe }
   | { type: "exported" };
 
 function reducer(s: State, a: Action): State {
@@ -49,6 +52,8 @@ function reducer(s: State, a: Action): State {
       return { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, exported: false, endpoint: a.record } : i)) };
     case "research":
       return { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, exported: false, research: a.record } : i)) };
+    case "recipe":
+      return { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, exported: false, recipe: a.recipe, title: a.recipe.name, url: a.recipe.url, host: hostOf(a.recipe.url) } : i)) };
     case "exported": return { ...s, items: s.items.map((i) => ({ ...i, exported: true })) };
   }
 }
@@ -60,7 +65,7 @@ const lastSegment = (u: string) => { try { const p = new URL(u).pathname.split("
 export function App() {
   const [{ items, activeId }, dispatch] = useReducer(reducer, { items: [], activeId: null });
   const [url, setUrl] = useState("");
-  const [busy, setBusy] = useState<null | "fetch" | "discover">(null);
+  const [busy, setBusy] = useState<null | "fetch" | "discover" | "recipe">(null);
   const [error, setError] = useState<{ text: string; robots: boolean } | null>(null);
   const [tab, setTab] = useState<Tab>("Text");
   const [activeHeading, setActiveHeading] = useState(0);
@@ -68,6 +73,9 @@ export function App() {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [crawlOpen, setCrawlOpen] = useState(false);
   const [researchOpen, setResearchOpen] = useState(false);
+  const [recipeOpen, setRecipeOpen] = useState(false);
+  const [draft, setDraft] = useState<{ recipe: Recipe; candidates: RecipeSuggestion["candidates"]; preview: RecipeRun; rev: number } | null>(null);
+  const [showDraft, setShowDraft] = useState(false);
   const [researching, setResearching] = useState<{ since: number; abort: AbortController } | null>(null);
   const [, setTick] = useState(0); // re-render each second while a run is going
   const live = useRef<{ itemId: string; jobId: string; es: EventSource; buf: CrawlEvent[]; timer: number } | null>(null);
@@ -222,6 +230,26 @@ export function App() {
     setToast(failed ? `Fetched ${urls.length - failed} of ${urls.length} pages` : `Fetched ${urls.length} pages`);
   }, []);
 
+  const createRecipe = async (pin?: string) => {
+    const target = normalizeUrl(url);
+    if (!target) return;
+    setUrl(target); setBusy("recipe"); setError(null);
+    try {
+      const s = await suggestRecipe(target, pin);
+      setDraft((d) => ({ recipe: s.recipe, candidates: s.candidates, preview: s.preview, rev: (d?.rev ?? 0) + 1 }));
+      setShowDraft(true); setRecipeOpen(false);
+    } catch (e) { setError(describeError(e)); }
+    finally { setBusy(null); }
+  };
+
+  const saveDraft = () => {
+    if (!draft) return;
+    const r = draft.recipe;
+    const id = crypto.randomUUID();
+    dispatch({ type: "add", item: { id, kind: "recipe", created: Date.now(), url: r.url, host: hostOf(r.url), title: r.name, exported: false, recipe: r } });
+    setDraft(null); setShowDraft(false); setToast("Recipe saved to this session");
+  };
+
   const saveEndpoint = (record: EndpointRecord, host: string) => {
     const r = { ...record, request: { ...record.request, allowPost: false } };
     dispatch({ type: "add", item: { id: crypto.randomUUID(), kind: "endpoint", created: Date.now(), url: r.request.url, host, title: `${r.request.method} ${pathOfUrl(r.request.url)}`, exported: false, endpoint: r } });
@@ -234,6 +262,7 @@ export function App() {
 
   const select = (id: string) => {
     dispatch({ type: "select", id });
+    setShowDraft(false);
     const it = items.find((i) => i.id === id);
     if (it) { setUrl(it.url); setError(null); setTab("Text"); setActiveHeading(0); bodyRef.current?.scrollTo({ top: 0 }); }
   };
@@ -258,7 +287,14 @@ export function App() {
         dispatch({ type: "add", item: { id: crypto.randomUUID(), kind: "page", created: Date.now(), url: origin ?? file.name, host, title, exported: false, fetch: res } });
         setTab("Text"); setActiveHeading(0); setError(null); setToast("HTML imported");
       } else {
-        dispatch({ type: "addMany", items: parseBundle(await file.text()) }); setToast("Bundle imported");
+        const text = await file.text();
+        if (/\.recipe\.json$/i.test(file.name) || isRecipeFile(text)) {
+          const r = parseRecipeFile(text);
+          dispatch({ type: "add", item: { id: crypto.randomUUID(), kind: "recipe", created: Date.now(), url: r.url, host: hostOf(r.url), title: r.name, exported: false, recipe: r } });
+          setShowDraft(false); setRecipeOpen(false); setError(null); setToast("Recipe imported");
+        } else {
+          dispatch({ type: "addMany", items: parseBundle(text) }); setToast("Bundle imported");
+        }
       }
     } catch (e) { setError(e instanceof Error && !(e instanceof ApiError) ? { text: e.message, robots: false } : describeError(e)); }
     if (fileRef.current) fileRef.current.value = "";
@@ -298,11 +334,12 @@ export function App() {
         <div className="brand"><Logo size={28} /><b>quarri</b></div>
         <div className="side">
           <h6>This session</h6>
-          {items.length === 0 && <p className="empty-note">Pages you fetch appear here.</p>}
+          {items.length === 0 && !draft && <p className="empty-note">Pages you fetch appear here.</p>}
+          {draft && <button className={`item${showDraft ? " on" : ""}`} onClick={() => setShowDraft(true)}><div className="t">Draft · {draft.recipe.name}</div><div className="u">Recipe not saved yet</div></button>}
           {items.map((i) => (
             <button key={i.id} className={`item${i.id === activeId ? " on" : ""}`} onClick={() => select(i.id)}>
               <div className="t">{i.title}</div>
-              <div className="u">{i.kind === "discovery" ? "Discovery" : i.kind === "endpoint" ? `Endpoint · ${i.host}` : i.kind === "media" ? `Media · ${i.host}` : i.kind === "research" ? `Research · ${i.research?.sources.length ?? 0} sources` : i.kind === "crawl" ? `${i.crawl?.pages.length ?? 0} pages · ${i.crawl ? (isActive(i.crawl) ? "crawling" : "done") : ""}` : i.host}{!!i.fetch?.page?.media?.length && ` · ▶ ${i.fetch.page.media.length}`}</div>
+              <div className="u">{i.kind === "discovery" ? "Discovery" : i.kind === "endpoint" ? `Endpoint · ${i.host}` : i.kind === "media" ? `Media · ${i.host}` : i.kind === "recipe" ? `Recipe · ${i.recipe?.fields.length ?? 0} fields · ${i.recipe?.mode ?? ""}` : i.kind === "research" ? `Research · ${i.research?.sources.length ?? 0} sources` : i.kind === "crawl" ? `${i.crawl?.pages.length ?? 0} pages · ${i.crawl ? (isActive(i.crawl) ? "crawling" : "done") : ""}` : i.host}{!!i.fetch?.page?.media?.length && ` · ▶ ${i.fetch.page.media.length}`}</div>
               <span className="x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); dispatch({ type: "remove", id: i.id }); }}><Icon name="x" /></span>
             </button>
           ))}
@@ -335,12 +372,14 @@ export function App() {
           <button type="button" className="btn" disabled={!!busy || !url.trim()} onClick={() => doDiscover(url)}><Icon name="search" />Discover</button>
           <button type="button" className={`btn${crawlOpen ? " out" : ""}`} disabled={!url.trim() || crawling} title={crawling ? "A crawl is already running in this tab" : undefined} aria-expanded={crawlOpen} onClick={() => setCrawlOpen((o) => !o)}><Icon name="map" />Crawl</button>
           <button type="button" className={`btn${researchOpen ? " out" : ""}`} aria-expanded={researchOpen} onClick={() => setResearchOpen((o) => !o)}><Icon name="book" />Research</button>
+          <button type="button" className={`btn${recipeOpen ? " out" : ""}`} aria-expanded={recipeOpen} onClick={() => setRecipeOpen((o) => !o)}><Icon name="braces" />Recipe</button>
         </form>
         {researchOpen && <ResearchPanel running={!!researching} elapsed={researchElapsed} onStart={beginResearch} onStop={() => researching?.abort.abort()} onClose={() => setResearchOpen(false)} />}
+        {recipeOpen && <RecipePanel url={normalizeUrl(url)} busy={!!busy} onCreate={() => createRecipe()} onImport={() => fileRef.current?.click()} onClose={() => setRecipeOpen(false)} />}
         {crawlOpen && <CrawlPanel seed={normalizeUrl(url)} busy={crawling} onStart={beginCrawl} onClose={() => setCrawlOpen(false)} />}
 
         <div className="status" aria-live="polite">
-          {busy ? <span className="busy"><Loader size={16} />{busy === "fetch" ? "Fetching…" : "Looking around…"}</span>
+          {busy ? <span className="busy"><Loader size={16} />{busy === "fetch" ? "Fetching…" : busy === "recipe" ? "Reading the page and proposing a recipe…" : "Looking around…"}</span>
             : error ? <span className="bad"><Icon name={error.robots ? "shieldx" : "x"} />{error.text}</span>
             : active?.kind === "page" && f ? (
               <>
@@ -355,29 +394,38 @@ export function App() {
 
         <div className="grid">
           <div className="stage">
-          {!active && <EmptyState examples={EXAMPLES} onTry={doFetch} />}
-          {active?.kind === "page" && f && (
+          {showDraft && draft && (
+            <RecipeView key={`draft-${draft.rev}`} draft recipe={draft.recipe} candidates={draft.candidates} initialPreview={draft.preview}
+              onChange={(r) => setDraft((d) => (d ? { ...d, recipe: r } : d))} onSave={saveDraft}
+              onDiscard={() => { setDraft(null); setShowDraft(false); }} onPickItem={(sel) => createRecipe(sel)} onToast={setToast} />
+          )}
+          {!showDraft && active?.kind === "recipe" && active.recipe && (
+            <RecipeView key={active.id} draft={false} recipe={active.recipe} onToast={setToast}
+              onChange={(r) => dispatch({ type: "recipe", id: active.id, recipe: r })} />
+          )}
+          {!active && !(showDraft && draft) && <EmptyState examples={EXAMPLES} onTry={doFetch} />}
+          {!showDraft && active?.kind === "page" && f && (
             <PageView key={active.id} item={active} tab={TABS.includes(tab) ? tab : "Text"} setTab={setTab} bodyRef={bodyRef} onCopy={copy} onArchive={tryArchive} onImportHtml={importHtmlFor}
               onJson={() => downloadText(`${active.host}.json`, JSON.stringify(f, null, 2))} />
           )}
-          {active?.kind === "crawl" && active.crawl && (
+          {!showDraft && active?.kind === "crawl" && active.crawl && (
             <CrawlView key={active.id} item={active} onStop={stopCrawl} onOpen={openCrawled} onCopy={copy}
               onDownload={() => downloadText(`${active.host}-crawl.json`, JSON.stringify({ spec: active.crawl!.spec, stats: active.crawl!.stats, pages: active.crawl!.pages }, null, 2))} />
           )}
-          {active?.kind === "research" && active.research && (
+          {!showDraft && active?.kind === "research" && active.research && (
             <ResearchView key={active.id} item={active} onOpen={(s) => openSource(active.id, s)}
               onChange={(r) => dispatch({ type: "research", id: active.id, record: r })} />
           )}
-          {active?.kind === "media" && active.media && <MediaView key={active.id} item={active} onCopy={copy} />}
-          {active?.kind === "discovery" && <DiscoveryView key={active.id} item={active} onOpen={openFinding} onFetchMany={fetchMany} onCopy={copy} onSaveEndpoint={saveEndpoint} onFetchPage={doFetch} />}
-          {active?.kind === "endpoint" && active.endpoint && (
+          {!showDraft && active?.kind === "media" && active.media && <MediaView key={active.id} item={active} onCopy={copy} />}
+          {!showDraft && active?.kind === "discovery" && <DiscoveryView key={active.id} item={active} onOpen={openFinding} onFetchMany={fetchMany} onCopy={copy} onSaveEndpoint={saveEndpoint} onFetchPage={doFetch} />}
+          {!showDraft && active?.kind === "endpoint" && active.endpoint && (
             <EndpointView key={active.id} record={active.endpoint} host={active.host} onFetchPage={doFetch} onCopy={copy}
               onChange={(r) => dispatch({ type: "endpoint", id: active.id, record: { ...r, request: { ...r.request } } })} />
           )}
           {busy && (
             <div className="loading" role="status">
               <Loader size={72} tile label="Working" />
-              <p>{busy === "fetch" ? "Reading the page politely…" : "Looking for feeds, APIs and search…"}</p>
+              <p>{busy === "fetch" ? "Reading the page politely…" : busy === "recipe" ? "Finding the repeated items and fields…" : "Looking for feeds, APIs and search…"}</p>
             </div>
           )}
           </div>

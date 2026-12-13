@@ -1,5 +1,5 @@
 import { fillPath } from "./endpoints";
-import type { BackendName, EndpointRequest, EndpointResult, FetchResult, Finding, LlmStatus, ResearchAnswer, ResearchSource, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
+import type { Recipe, RecipeHeal, RecipeRun, RecipeSuggestion, BackendName, EndpointRequest, EndpointResult, FetchResult, Finding, LlmStatus, ResearchAnswer, ResearchSource, OpenApiDoc, SearchEndpoint, SearchResponse } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -68,6 +68,10 @@ export const llmStatus = () => fetch("/api/llm/status").then((r) => r.json() as 
 export const analyze = (instruction: string, sources: { id: string; title: string; url: string; text: string }[],
   choice?: { backend: BackendName; model?: string }) =>
   post<Omit<ResearchAnswer, "instruction" | "created">>("/api/llm/analyze", { instruction, sources, ...(choice ?? {}) });
+export const suggestRecipe = (url: string, item?: string) => post<RecipeSuggestion>("/api/recipes/suggest", { url, item: item || null });
+export const runRecipe = (recipe: Recipe, opts: { url?: string; maxPages?: number; preview?: boolean } = {}) =>
+  post<RecipeRun>("/api/recipes/run", { recipe, url: opts.url || null, max_pages: opts.maxPages ?? null, preview: !!opts.preview });
+export const healRecipe = (recipe: Recipe, url?: string) => post<RecipeHeal>("/api/recipes/heal", { recipe, url: url || null });
 export const imageSrc = (url: string) => `/api/image?url=${encodeURIComponent(url)}`;
 export const downloadUrl = (url: string) => `/api/download?url=${encodeURIComponent(url)}`;
 
